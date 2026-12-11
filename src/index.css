@@ -1,0 +1,284 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ==========================================================================
+   Variables CSS sémantiques des thèmes de l'application
+   ========================================================================== */
+:root,
+[data-theme="industrial-blue"] {
+  color-scheme: light;
+  --app-canvas: #F4F6F9;
+  --app-surface: #FFFFFF;
+  --app-surface-subtle: #EDF1F5;
+  --app-border: #D5DCE4;
+  --app-ink: #16202E;
+  --app-ink-muted: #526075;
+  --app-primary: #1D4ED8;
+  --app-primary-hover: #1E40AF;
+  --app-primary-fg: #FFFFFF;
+  --app-secondary: #0F766E;
+  --app-secondary-hover: #0D5E58;
+  --app-secondary-fg: #FFFFFF;
+  --app-danger: #DC2626;
+  --app-danger-fg: #FFFFFF;
+  --app-danger-bg: #FEF2F2;
+  --app-danger-ink: #991B1B;
+  --app-danger-sub: #7F1D1D;
+  --app-success: #16A34A;
+  --app-success-bg: #F0FDF4;
+  --app-success-ink: #14532D;
+  --app-warning: #D97706;
+  --app-warning-bg: #FFFBEB;
+  --app-warning-ink: #92400E;
+}
+
+[data-theme="emerald-warehouse"] {
+  color-scheme: light;
+  --app-canvas: #F3F7F5;
+  --app-surface: #FFFFFF;
+  --app-surface-subtle: #E8F0EC;
+  --app-border: #CEDBD4;
+  --app-ink: #13261D;
+  --app-ink-muted: #4A6357;
+  --app-primary: #047857;
+  --app-primary-hover: #065F46;
+  --app-primary-fg: #FFFFFF;
+  --app-secondary: #0369A1;
+  --app-secondary-hover: #075985;
+  --app-secondary-fg: #FFFFFF;
+  --app-danger: #DC2626;
+  --app-danger-fg: #FFFFFF;
+  --app-danger-bg: #FEF2F2;
+  --app-danger-ink: #991B1B;
+  --app-danger-sub: #7F1D1D;
+  --app-success: #16A34A;
+  --app-success-bg: #F0FDF4;
+  --app-success-ink: #14532D;
+  --app-warning: #D97706;
+  --app-warning-bg: #FFFBEB;
+  --app-warning-ink: #92400E;
+}
+
+[data-theme="dashboard"] {
+  color-scheme: light;
+  --app-canvas: #F5F7FA;
+  --app-surface: #FFFFFF;
+  --app-surface-subtle: #EDF1F6;
+  --app-border: #D8E0EA;
+  --app-ink: #0F172A;
+  --app-ink-muted: #475569;
+  --app-primary: #1E3A5F;
+  --app-primary-hover: #162C47;
+  --app-primary-fg: #FFFFFF;
+  --app-secondary: #0E7490;
+  --app-secondary-hover: #155E75;
+  --app-secondary-fg: #FFFFFF;
+  --app-danger: #DC2626;
+  --app-danger-fg: #FFFFFF;
+  --app-danger-bg: #FEF2F2;
+  --app-danger-ink: #991B1B;
+  --app-danger-sub: #7F1D1D;
+  --app-success: #16A34A;
+  --app-success-bg: #F0FDF4;
+  --app-success-ink: #14532D;
+  --app-warning: #D97706;
+  --app-warning-bg: #FFFBEB;
+  --app-warning-ink: #92400E;
+}
+
+[data-theme="odoo-style"] {
+  color-scheme: light;
+  --app-canvas: #F8F7FA;
+  --app-surface: #FFFFFF;
+  --app-surface-subtle: #F1EEF4;
+  --app-border: #DDD7E2;
+  --app-ink: #212529;
+  --app-ink-muted: #5C5866;
+  --app-primary: #714B67;
+  --app-primary-hover: #5C3B53;
+  --app-primary-fg: #FFFFFF;
+  --app-secondary: #017E84;
+  --app-secondary-hover: #01666B;
+  --app-secondary-fg: #FFFFFF;
+  --app-danger: #DC2626;
+  --app-danger-fg: #FFFFFF;
+  --app-danger-bg: #FEF2F2;
+  --app-danger-ink: #991B1B;
+  --app-danger-sub: #7F1D1D;
+  --app-success: #16A34A;
+  --app-success-bg: #F0FDF4;
+  --app-success-ink: #14532D;
+  --app-warning: #D97706;
+  --app-warning-bg: #FFFBEB;
+  --app-warning-ink: #92400E;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --app-canvas: #0F172A;
+  --app-surface: #1E293B;
+  --app-surface-subtle: #273549;
+  --app-border: #334155;
+  --app-ink: #F1F5F9;
+  --app-ink-muted: #94A3B8;
+  --app-primary: #3B82F6;
+  --app-primary-hover: #2563EB;
+  --app-primary-fg: #FFFFFF;
+  --app-secondary: #14B8A6;
+  --app-secondary-hover: #0D9488;
+  --app-secondary-fg: #042F2E;
+  --app-danger: #F87171;
+  --app-danger-fg: #0F172A;
+  --app-danger-bg: #450A0A;
+  --app-danger-ink: #FCA5A5;
+  --app-danger-sub: #FECACA;
+  --app-success: #4ADE80;
+  --app-success-bg: #052E16;
+  --app-success-ink: #86EFAC;
+  --app-warning: #FBBF24;
+  --app-warning-bg: #451A03;
+  --app-warning-ink: #FDE68A;
+}
+
+[data-theme="high-contrast"] {
+  color-scheme: dark;
+  --app-canvas: #000000;
+  --app-surface: #0A0E17;
+  --app-surface-subtle: #161E2E;
+  --app-border: #94A3B8;
+  --app-ink: #FFFFFF;
+  --app-ink-muted: #E2E8F0;
+  --app-primary: #FACC15;
+  --app-primary-hover: #EAB308;
+  --app-primary-fg: #000000;
+  --app-secondary: #38BDF8;
+  --app-secondary-hover: #0EA5E9;
+  --app-secondary-fg: #000000;
+  --app-danger: #FF6B6B;
+  --app-danger-fg: #000000;
+  --app-danger-bg: #3B0000;
+  --app-danger-ink: #FFD6D6;
+  --app-danger-sub: #FFE5E5;
+  --app-success: #4ADE80;
+  --app-success-bg: #002E12;
+  --app-success-ink: #BBF7D0;
+  --app-warning: #FDE047;
+  --app-warning-bg: #332200;
+  --app-warning-ink: #FEF08A;
+}
+
+@theme inline {
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+
+  --color-canvas: var(--app-canvas);
+  --color-surface: var(--app-surface);
+  --color-surface-subtle: var(--app-surface-subtle);
+  --color-border-hairline: var(--app-border);
+  --color-ink: var(--app-ink);
+  --color-ink-muted: var(--app-ink-muted);
+
+  --color-primary: var(--app-primary);
+  --color-primary-hover: var(--app-primary-hover);
+  --color-primary-fg: var(--app-primary-fg);
+  --color-secondary: var(--app-secondary);
+  --color-secondary-hover: var(--app-secondary-hover);
+  --color-secondary-fg: var(--app-secondary-fg);
+
+  --color-danger: var(--app-danger);
+  --color-danger-fg: var(--app-danger-fg);
+  --color-danger-bg: var(--app-danger-bg);
+  --color-danger-ink: var(--app-danger-ink);
+  --color-danger-sub: var(--app-danger-sub);
+  --color-success: var(--app-success);
+  --color-success-bg: var(--app-success-bg);
+  --color-success-ink: var(--app-success-ink);
+  --color-warning: var(--app-warning);
+  --color-warning-bg: var(--app-warning-bg);
+  --color-warning-ink: var(--app-warning-ink);
+}
+
+@layer base {
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    background-color: var(--app-canvas);
+    color: var(--app-ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    font-size: 0.875rem;
+    line-height: 1.5;
+    color: var(--app-ink);
+    background-color: var(--app-canvas);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Hiérarchie typographique : titres semi-bold et contrastés */
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-sans);
+    font-weight: 600;
+    letter-spacing: -0.012em;
+    color: var(--app-ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Compensation optique en mode sombre */
+  .dark body,
+  .dark h1,
+  .dark h2,
+  .dark h3 {
+    letter-spacing: 0.005em;
+  }
+
+  /* Alignement tabulaire systématique sur les tableaux, colonnes et cellules */
+  table {
+    font-variant-numeric: tabular-nums;
+  }
+
+  th {
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  td {
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* JetBrains Mono avec tabular-nums pour codes, quantités, emplacements et numéros */
+  code,
+  kbd,
+  samp,
+  pre,
+  .font-mono,
+  .tabular-nums {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+    font-feature-settings: "tnum" 1, "zero" 1;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

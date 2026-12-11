@@ -1,0 +1,42 @@
+{
+  "name": "inventory-scan",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite --port=3000 --host=0.0.0.0",
+    "build": "vite build",
+    "build:portable": "vite build --mode portable",
+    "build:backend": ".venv\\Scripts\\pyinstaller.exe --noconfirm --clean --onedir --name inventory-backend --distpath dist-backend --workpath build/pyinstaller --specpath build/pyinstaller --paths . --collect-submodules uvicorn --hidden-import backend.db backend/main.py",
+    "electron:dev": "electron .",
+    "electron:build:dir": "npm run build && npm run build:backend && electron-builder --win dir --config electron-builder.json5",
+    "build:desktop:portable": "npm run build && npm run build:backend && electron-builder --win dir --config electron-builder.json5 && node scripts/sync-portable.mjs",
+    "preview": "vite preview",
+    "clean": "rm -rf dist dist-electron",
+    "lint": "tsc --noEmit",
+    "test:e2e": "node scripts/verify-e2e.mjs"
+  },
+  "dependencies": {
+    "jsbarcode": "^3.12.3",
+    "jspdf": "^4.2.1",
+    "lucide-react": "^0.546.0",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "read-excel-file": "^9.3.25",
+    "write-excel-file": "^4.1.8"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.3",
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.1",
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8",
+    "tailwindcss": "^4.3.3",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.0",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}

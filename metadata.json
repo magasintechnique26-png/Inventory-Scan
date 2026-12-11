@@ -1,0 +1,6 @@
+{
+  "name": "Inventaire Douchette",
+  "description": "Application d'inventaire par douchette simple et rapide avec gestion multi-codes-barres, emplacement dédié et architecture prête pour SQLite local.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

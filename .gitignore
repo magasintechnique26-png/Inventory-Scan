@@ -1,0 +1,17 @@
+﻿# Environnements et dépendances
+.venv/
+venv/
+node_modules/
+__pycache__/
+*.pyc
+
+# Builds et exécutables
+dist/
+dist-backend/
+dist-electron/
+build/
+release/
+
+# Base de données locale et logs
+data/*.db
+*.log

@@ -1,0 +1,29 @@
+{
+  $schema: 'https://raw.githubusercontent.com/electron-userland/electron-builder/master/packages/app-builder-lib/scheme.json',
+  appId: 'com.inventaire.douchette',
+  productName: 'Inventaire-Douchette',
+  directories: {
+    output: 'dist-electron',
+  },
+  asar: true,
+  files: [
+    'electron/**/*',
+    '!**/__pycache__/**',
+  ],
+  extraResources: [
+    {
+      from: 'dist',
+      to: 'dist',
+    },
+    {
+      from: 'dist-backend/inventory-backend',
+      to: 'backend',
+      filter: ['**/*'],
+    },
+  ],
+  win: {
+    target: ['dir'],
+    requestedExecutionLevel: 'asInvoker',
+    signAndEditExecutable: false,
+  },
+}
