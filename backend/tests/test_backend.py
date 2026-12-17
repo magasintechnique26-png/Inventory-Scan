@@ -468,3 +468,392 @@ def test_catalog_sync_and_scan_persistence(client, data_dir: Path) -> None:
     assert catalog_resp.status_code == 200
     assert len(catalog_resp.json()["references"]) == 1
     assert len(catalog_resp.json()["barcodes"]) == 1
+
+
+def test_database_reset_clears_all_tables_in_transaction(client, data_dir: Path) -> None:
+    """POST /api/database/reset vide les 3 tables liées par clés étrangères sans erreur."""
+    sync_resp = client.post(
+        "/api/catalog/sync",
+        json={
+            "references": [
+                {
+                    "id": "ref_reset_1",
+                    "code_article": "ART-RESET",
+                    "designation": "Article à réinitialiser",
+                    "emplacement_defaut": "ZONE-R",
+                    "stock_theorique": 7,
+                }
+            ],
+            "barcodes": [
+                {
+                    "id": "bc_reset_1",
+                    "ref_id": "ref_reset_1",
+                    "code_article": "ART-RESET",
+                    "barcode": "3769990002229",
+                    "quantite_colis": 2,
+                }
+            ],
+            "replace": False,
+        },
+    )
+    assert sync_resp.status_code == 200
+
+    scan_resp = client.post("/api/scans", json={"code": "3769990002229@4"})
+    assert scan_resp.status_code == 201
+
+    reset_resp = client.post("/api/database/reset")
+    assert reset_resp.status_code == 200
+    assert reset_resp.json() == {
+        "ok": True,
+        "deleted": {
+            "inventory_entries": 1,
+            "product_barcodes": 1,
+            "stock_references": 1,
+        },
+    }
+
+    summary = client.get("/api/summary").json()
+    assert summary["stock_references_count"] == 0
+    assert summary["product_barcodes_count"] == 0
+    assert summary["inventory_entries_count"] == 0
+    assert summary["total_stock_theorique"] == 0
+    assert summary["total_quantite_comptee"] == 0
+
+
+def test_database_export_returns_all_tables_and_metadata(client) -> None:
+    """GET /api/database/export expose les 3 tables liées et les métadonnées de sauvegarde."""
+    sync_resp = client.post(
+        "/api/catalog/sync",
+        json={
+            "references": [
+                {
+                    "id": "ref_exp_1",
+                    "code_article": "ART-EXP",
+                    "designation": "Article export",
+                    "emplacement_defaut": "ZONE-E",
+                    "stock_theorique": 15,
+                }
+            ],
+            "barcodes": [
+                {
+                    "id": "bc_exp_1",
+                    "ref_id": "ref_exp_1",
+                    "code_article": "ART-EXP",
+                    "barcode": "3769990003336",
+                    "quantite_colis": 3,
+                    "emplacement": "ZONE-E",
+                }
+            ],
+            "replace": False,
+        },
+    )
+    assert sync_resp.status_code == 200
+
+    scan_resp = client.post(
+        "/api/scans",
+        json={
+            "id": "ent_exp_1",
+            "code": "3769990003336@6",
+            "timestamp": "2026-05-01T09:00:00Z",
+        },
+    )
+    assert scan_resp.status_code == 201
+
+    export_resp = client.get("/api/database/export")
+    assert export_resp.status_code == 200
+    exported = export_resp.json()
+
+    assert exported["schemaVersion"] == 1
+    assert exported["app"] == "inventaire-douchette"
+    assert isinstance(exported["exportedAt"], str) and exported["exportedAt"]
+    assert exported["counts"] == {
+        "stock_references": 1,
+        "product_barcodes": 1,
+        "inventory_entries": 1,
+    }
+    assert exported["tables"]["stock_references"] == [
+        {
+            "id": "ref_exp_1",
+            "code_article": "ART-EXP",
+            "designation": "Article export",
+            "emplacement_defaut": "ZONE-E",
+            "stock_theorique": 15.0,
+            "updated_at": exported["tables"]["stock_references"][0]["updated_at"],
+        }
+    ]
+    barcode = exported["tables"]["product_barcodes"][0]
+    assert barcode["id"] == "bc_exp_1"
+    assert barcode["ref_id"] == "ref_exp_1"
+    assert barcode["barcode"] == "3769990003336"
+    assert barcode["quantite_colis"] == pytest.approx(3.0)
+    entry = exported["tables"]["inventory_entries"][0]
+    assert entry["id"] == "ent_exp_1"
+    assert entry["ref_id"] == "ref_exp_1"
+    assert entry["code_article"] == "ART-EXP"
+    assert entry["quantite"] == pytest.approx(6.0)
+    assert entry["timestamp"] == "2026-05-01T09:00:00Z"
+
+
+def test_database_import_replace_roundtrip_preserves_ids_and_history(client) -> None:
+    """POST /api/database/import mode replace restaure à l'identique ids et historique."""
+    assert client.post(
+        "/api/catalog/sync",
+        json={
+            "references": [
+                {
+                    "id": "ref_hist_1",
+                    "code_article": "ART-HIST",
+                    "designation": "Article historique",
+                    "emplacement_defaut": "ZONE-H",
+                    "stock_theorique": 20,
+                }
+            ],
+            "barcodes": [
+                {
+                    "id": "bc_hist_1",
+                    "ref_id": "ref_hist_1",
+                    "code_article": "ART-HIST",
+                    "barcode": "3769990004443",
+                    "quantite_colis": 2,
+                }
+            ],
+            "replace": False,
+        },
+    ).status_code == 200
+    for entry_id, timestamp, quantite in [
+        ("ent_hist_1", "2026-05-01T08:00:00Z", 2),
+        ("ent_hist_2", "2026-05-01T09:30:00Z", 4),
+    ]:
+        scan = client.post(
+            "/api/scans",
+            json={
+                "id": entry_id,
+                "code": "3769990004443",
+                "quantite": quantite,
+                "timestamp": timestamp,
+            },
+        )
+        assert scan.status_code == 201
+
+    exported = client.get("/api/database/export").json()
+
+    # Ajoute des données parasites qui doivent disparaître en mode replace.
+    assert client.post(
+        "/api/catalog/sync",
+        json={
+            "references": [
+                {
+                    "id": "ref_extra",
+                    "code_article": "ART-EXTRA",
+                    "designation": "À supprimer",
+                    "emplacement_defaut": "ZONE-X",
+                    "stock_theorique": 1,
+                }
+            ],
+            "barcodes": [
+                {
+                    "id": "bc_extra",
+                    "ref_id": "ref_extra",
+                    "code_article": "ART-EXTRA",
+                    "barcode": "3769990005550",
+                    "quantite_colis": 1,
+                }
+            ],
+            "replace": False,
+        },
+    ).status_code == 200
+    assert client.post("/api/scans", json={"code": "3769990005550@1"}).status_code == 201
+
+    import_resp = client.post(
+        "/api/database/import",
+        json={"mode": "replace", "payload": exported},
+    )
+    assert import_resp.status_code == 200
+    body = import_resp.json()
+    assert body["ok"] is True
+    assert body["mode"] == "replace"
+    assert body["counts"]["stock_references"] == {"created": 1, "updated": 0, "ignored": 0}
+    assert body["counts"]["product_barcodes"] == {"created": 1, "updated": 0, "ignored": 0}
+    assert body["counts"]["inventory_entries"] == {"created": 2, "updated": 0, "ignored": 0}
+    assert body["deleted"] == {
+        "inventory_entries": 3,
+        "product_barcodes": 2,
+        "stock_references": 2,
+    }
+
+    restored = client.get("/api/database/export").json()
+    assert restored["tables"]["stock_references"] == exported["tables"]["stock_references"]
+    assert restored["tables"]["product_barcodes"] == exported["tables"]["product_barcodes"]
+    assert sorted(
+        restored["tables"]["inventory_entries"], key=lambda row: str(row["id"])
+    ) == sorted(exported["tables"]["inventory_entries"], key=lambda row: str(row["id"]))
+    assert [row["id"] for row in restored["tables"]["inventory_entries"]] == [
+        "ent_hist_2",
+        "ent_hist_1",
+    ]
+
+
+def test_database_import_merge_updates_in_place_and_keeps_existing(client) -> None:
+    """POST /api/database/import mode merge met à jour par clé naturelle sans perte."""
+    assert client.post(
+        "/api/catalog/sync",
+        json={
+            "references": [
+                {
+                    "id": "ref_merge_a",
+                    "code_article": "ART-A",
+                    "designation": "Article A",
+                    "emplacement_defaut": "ZONE-A",
+                    "stock_theorique": 10,
+                }
+            ],
+            "barcodes": [
+                {
+                    "id": "bc_merge_a",
+                    "ref_id": "ref_merge_a",
+                    "code_article": "ART-A",
+                    "barcode": "3769990006667",
+                    "quantite_colis": 2,
+                }
+            ],
+            "replace": False,
+        },
+    ).status_code == 200
+    assert client.post(
+        "/api/scans",
+        json={"id": "ent_merge_a", "code": "3769990006667@2", "timestamp": "2026-05-02T08:00:00Z"},
+    ).status_code == 201
+
+    payload = {
+        "schemaVersion": 1,
+        "app": "inventaire-douchette",
+        "exportedAt": "2026-05-02T10:00:00Z",
+        "counts": {"stock_references": 2, "product_barcodes": 2, "inventory_entries": 1},
+        "tables": {
+            "stock_references": [
+                {
+                    "id": "ref_imported_new_id",
+                    "code_article": "art-a",
+                    "designation": "Article A mis à jour",
+                    "emplacement_defaut": "ZONE-A2",
+                    "stock_theorique": 42,
+                    "updated_at": "2026-05-02T09:00:00Z",
+                },
+                {
+                    "id": "ref_merge_b",
+                    "code_article": "ART-B",
+                    "designation": "Article B",
+                    "emplacement_defaut": "ZONE-B",
+                    "stock_theorique": 5,
+                    "updated_at": "2026-05-02T09:00:00Z",
+                },
+            ],
+            "product_barcodes": [
+                {
+                    "id": "bc_imported_new_id",
+                    "ref_id": "ref_imported_new_id",
+                    "code_article": "art-a",
+                    "barcode": "3769990006667",
+                    "quantite_colis": 6,
+                    "emplacement": "ZONE-A2",
+                    "updated_at": "2026-05-02T09:00:00Z",
+                },
+                {
+                    "id": "bc_merge_b",
+                    "ref_id": "ref_merge_b",
+                    "code_article": "ART-B",
+                    "barcode": "3769990007774",
+                    "quantite_colis": 1,
+                    "updated_at": "2026-05-02T09:00:00Z",
+                },
+            ],
+            "inventory_entries": [
+                {
+                    "id": "ent_merge_b",
+                    "emplacement": "ZONE-B",
+                    "ref_id": "ref_merge_b",
+                    "code_article": "ART-B",
+                    "designation": "Article B",
+                    "barcode_scanned": "3769990007774",
+                    "quantite": 3,
+                    "timestamp": "2026-05-02T09:30:00Z",
+                }
+            ],
+        },
+    }
+
+    import_resp = client.post(
+        "/api/database/import",
+        json={"mode": "merge", "payload": payload},
+    )
+    assert import_resp.status_code == 200
+    body = import_resp.json()
+    assert body["mode"] == "merge"
+    assert body["counts"]["stock_references"] == {"created": 1, "updated": 1, "ignored": 0}
+    assert body["counts"]["product_barcodes"] == {"created": 1, "updated": 1, "ignored": 0}
+    assert body["counts"]["inventory_entries"] == {"created": 1, "updated": 0, "ignored": 0}
+
+    exported = client.get("/api/database/export").json()
+    refs_by_code = {row["code_article"]: row for row in exported["tables"]["stock_references"]}
+    assert set(refs_by_code) == {"ART-A", "ART-B"}
+    assert refs_by_code["ART-A"]["id"] == "ref_merge_a"
+    assert refs_by_code["ART-A"]["designation"] == "Article A mis à jour"
+    assert refs_by_code["ART-A"]["stock_theorique"] == pytest.approx(42.0)
+    barcodes_by_val = {row["barcode"]: row for row in exported["tables"]["product_barcodes"]}
+    assert barcodes_by_val["3769990006667"]["id"] == "bc_merge_a"
+    assert barcodes_by_val["3769990006667"]["quantite_colis"] == pytest.approx(6.0)
+    assert barcodes_by_val["3769990006667"]["ref_id"] == "ref_merge_a"
+    entries_by_id = {row["id"]: row for row in exported["tables"]["inventory_entries"]}
+    assert set(entries_by_id) == {"ent_merge_a", "ent_merge_b"}
+    assert entries_by_id["ent_merge_a"]["ref_id"] == "ref_merge_a"
+    assert entries_by_id["ent_merge_b"]["ref_id"] == "ref_merge_b"
+
+
+def test_database_import_rejects_invalid_payload_and_dangling_foreign_key(client) -> None:
+    """POST /api/database/import refuse en 422 une clé étrangère orpheline sans rien écrire."""
+    invalid_payload = {
+        "schemaVersion": 1,
+        "app": "inventaire-douchette",
+        "tables": {
+            "stock_references": [
+                {
+                    "id": "ref_valid",
+                    "code_article": "ART-VALID",
+                    "designation": "Valide",
+                    "stock_theorique": 1,
+                }
+            ],
+            "product_barcodes": [
+                {
+                    "id": "bc_orphan",
+                    "ref_id": "ref_missing",
+                    "code_article": "ART-VALID",
+                    "barcode": "3769990008881",
+                    "quantite_colis": 1,
+                }
+            ],
+            "inventory_entries": [
+                {
+                    "id": "ent_orphan",
+                    "emplacement": "ZONE",
+                    "ref_id": "ref_missing",
+                    "code_article": "ART-MISSING",
+                    "quantite": 1,
+                }
+            ],
+        },
+    }
+
+    response = client.post(
+        "/api/database/import",
+        json={"mode": "replace", "payload": invalid_payload},
+    )
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "ref_missing" in detail
+    assert "introuvable" in detail
+
+    summary = client.get("/api/summary").json()
+    assert summary["stock_references_count"] == 0
+    assert summary["product_barcodes_count"] == 0
+    assert summary["inventory_entries_count"] == 0

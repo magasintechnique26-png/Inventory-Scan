@@ -193,6 +193,11 @@ export interface InventoryRepository {
   clearStockReferences(): StorageWriteResult;
   /** Vide intégralement toutes les tables locales et réinitialise l'emplacement actif. */
   resetAllData(): StorageWriteResult;
+  /**
+   * Vide intégralement `inventory_entries`, `product_barcodes` et `stock_references`
+   * tout en conservant la configuration de session (`SessionConfig`) et le thème.
+   */
+  resetAllTablesPreservingSession(): StorageWriteResult;
 }
 
 const STORAGE_KEYS = {
@@ -209,6 +214,42 @@ const STORAGE_KEYS = {
  * emplacements différents sans écraser la préférence globale.
  */
 const SESSION_ACTIVE_LOCATION_KEY = 'inv_session_active_location_v1';
+
+/** Clé `localStorage` signalant qu'une restauration locale doit remplacer SQLite au retour de l'API. */
+const PENDING_FULL_RESTORE_KEY = 'inv_sqlite_pending_full_restore_v1';
+
+/**
+ * Marque qu'une restauration locale complète (mode `replace`) reste à pousser vers SQLite
+ * dès que l'API FastAPI redevient joignable.
+ */
+export function markPendingFullRestore(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PENDING_FULL_RESTORE_KEY, '1');
+  } catch {
+    // Quota / mode privé : la synchronisation sera simplement rejouée au prochain import.
+  }
+}
+
+/** Indique si une restauration complète locale attend d'être rejouée vers SQLite. */
+export function hasPendingFullRestore(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(PENDING_FULL_RESTORE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Efface le drapeau de restauration complète une fois la synchronisation SQLite confirmée. */
+export function clearPendingFullRestore(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(PENDING_FULL_RESTORE_KEY);
+  } catch {
+    // Ignore les erreurs d'accès au stockage navigateur
+  }
+}
 
 const DEFAULT_SESSION: SessionConfig = {
   activeEmplacement: '',
@@ -1271,16 +1312,23 @@ class LocalStorageInventoryRepository implements InventoryRepository {
       const stock = roundQty(row.stock_theorique);
       const bc = row.barcode ? normalizeCode(row.barcode) : '';
 
+      const existingRef = refByCode.get(code);
+
       let rowBarcodeConflict: string | undefined;
       if (bc) {
         const existingBc = barcodeMap.get(bc);
-        if (existingBc && existingBc.code_article !== code) {
-          rowBarcodeConflict = `${bc} (déjà attribué à ${existingBc.code_article})`;
+        const sameOwner =
+          existingBc !== undefined &&
+          ((existingRef !== undefined && existingBc.ref_id === existingRef.id) ||
+            existingBc.code_article === code);
+        if (existingBc && !sameOwner) {
+          rowBarcodeConflict = `${bc} (déjà attribué à ${
+            existingBc.code_article || existingBc.ref_id
+          })`;
           barcodeConflicts.push(rowBarcodeConflict);
         }
       }
 
-      const existingRef = refByCode.get(code);
       if (!existingRef) {
         newRows.push({ lineNumber, row });
         continue;
@@ -1350,6 +1398,10 @@ class LocalStorageInventoryRepository implements InventoryRepository {
     const refs = this.getReferences();
     const prevRefs = refs.slice();
     const barcodes = this.getBarcodes();
+    const normalizedOverwriteCodes =
+      selectedOverwriteCodes !== undefined
+        ? new Set(Array.from(selectedOverwriteCodes, (code) => normalizeCode(code)))
+        : undefined;
 
     const refIndexById = new Map<string, number>();
     const refByCode = new Map<string, StockReference>();
@@ -1397,7 +1449,10 @@ class LocalStorageInventoryRepository implements InventoryRepository {
       let ref = refByCode.get(code);
       if (ref) {
         // Si une sélection explicite est fournie, ne pas écraser les lignes non cochées
-        if (selectedOverwriteCodes !== undefined && !selectedOverwriteCodes.has(code)) {
+        if (
+          normalizedOverwriteCodes !== undefined &&
+          !normalizedOverwriteCodes.has(code)
+        ) {
           ignoredRows++;
           continue;
         }
@@ -2308,6 +2363,8 @@ class LocalStorageInventoryRepository implements InventoryRepository {
 
     const cleanEntries: InventoryEntry[] = [];
     const entryIdSet = new Set<string>();
+    const refById = new Map(cleanRefs.map((ref) => [ref.id, ref]));
+    const refIdByCode = new Map(cleanRefs.map((ref) => [ref.code_article, ref.id]));
 
     for (let i = 0; i < rawEntries.length; i++) {
       const item = rawEntries[i];
@@ -2324,13 +2381,40 @@ class LocalStorageInventoryRepository implements InventoryRepository {
         errors.push(`inventory_entries[${i}] : identifiant dupliqué « ${clean.id} ».`);
         continue;
       }
-      if (clean.ref_id && !refIdSet.has(clean.ref_id)) {
-        warnings.push(
-          `inventory_entries[${i}] : référence parente « ${clean.ref_id} » absente (liée par code article ${clean.code_article}).`
+
+      const parentByCode = refIdByCode.get(clean.code_article);
+      const hasValidRefId = Boolean(clean.ref_id && refIdSet.has(clean.ref_id));
+      let resolvedRefId = hasValidRefId ? clean.ref_id : parentByCode;
+      if (!resolvedRefId) {
+        errors.push(
+          `inventory_entries[${i}] : référence parente introuvable (ref_id « ${
+            clean.ref_id || '—'
+          } », code article « ${clean.code_article} »).`
         );
+        continue;
       }
-      entryIdSet.add(clean.id);
-      cleanEntries.push(clean);
+      if (!hasValidRefId && parentByCode) {
+        warnings.push(
+          `inventory_entries[${i}] : ref_id « ${
+            clean.ref_id || 'absent'
+          } » introuvable, réattaché à « ${parentByCode} » via le code article ${
+            clean.code_article
+          }.`
+        );
+        resolvedRefId = parentByCode;
+      }
+
+      const parentRef = refById.get(resolvedRefId);
+      const canonicalCode = parentRef?.code_article ?? clean.code_article;
+      const normalizedEntry: InventoryEntry = {
+        ...clean,
+        ref_id: resolvedRefId,
+        code_article: canonicalCode,
+        designation: clean.designation || canonicalCode,
+        barcode_scanned: clean.barcode_scanned || canonicalCode,
+      };
+      entryIdSet.add(normalizedEntry.id);
+      cleanEntries.push(normalizedEntry);
     }
 
     if (errors.length > 0) {
@@ -2445,6 +2529,43 @@ class LocalStorageInventoryRepository implements InventoryRepository {
     try {
       localStorage.setItem(STORAGE_KEYS.INITIALIZED, '1');
     } catch (error) {
+      return { ok: false, error: formatStorageWriteError(error) };
+    }
+    return { ok: true };
+  }
+
+  /** @inheritdoc */
+  resetAllTablesPreservingSession(): StorageWriteResult {
+    const prevRefs = this.getReferences();
+    const prevBarcodes = this.getBarcodes();
+    const prevEntries = this.getEntries();
+
+    // Invalide explicitement les entrées du cache mémoire avant d'écrire les tables vides.
+    this.tableCache.delete(STORAGE_KEYS.REFERENCES);
+    this.tableCache.delete(STORAGE_KEYS.BARCODES);
+    this.tableCache.delete(STORAGE_KEYS.ENTRIES);
+
+    const r1 = this.writeTable(STORAGE_KEYS.REFERENCES, []);
+    if (!r1.ok) return r1;
+    const r2 = this.writeTable(STORAGE_KEYS.BARCODES, []);
+    if (!r2.ok) {
+      this.writeTable(STORAGE_KEYS.REFERENCES, prevRefs);
+      return r2;
+    }
+    const r3 = this.writeTable(STORAGE_KEYS.ENTRIES, []);
+    if (!r3.ok) {
+      this.writeTable(STORAGE_KEYS.REFERENCES, prevRefs);
+      this.writeTable(STORAGE_KEYS.BARCODES, prevBarcodes);
+      return r3;
+    }
+
+    // La configuration de session (emplacement actif, son, focus) et le thème restent intacts.
+    try {
+      localStorage.setItem(STORAGE_KEYS.INITIALIZED, '1');
+    } catch (error) {
+      this.writeTable(STORAGE_KEYS.REFERENCES, prevRefs);
+      this.writeTable(STORAGE_KEYS.BARCODES, prevBarcodes);
+      this.writeTable(STORAGE_KEYS.ENTRIES, prevEntries);
       return { ok: false, error: formatStorageWriteError(error) };
     }
     return { ok: true };

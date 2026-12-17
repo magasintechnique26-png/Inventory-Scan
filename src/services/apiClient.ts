@@ -11,6 +11,7 @@ import {
   ApiScanCreatePayload,
   ApiScanUpdatePayload,
   ApiSummaryResponse,
+  DatabaseBackupPayload,
   InventoryEntry,
   ProductBarcode,
   StockReference,
@@ -41,6 +42,40 @@ export class ApiHttpError extends Error {
     this.name = 'ApiHttpError';
     this.status = status;
   }
+}
+
+/** Réponse de `POST /api/database/reset` après vidage transactionnel des tables SQLite. */
+export interface ApiResetDatabaseResponse {
+  ok: boolean;
+  deleted: {
+    inventory_entries: number;
+    product_barcodes: number;
+    stock_references: number;
+  };
+}
+
+/** Compteurs d'une restauration/import SQLite par table (`/api/database/import`). */
+export interface ApiDatabaseImportTableCounts {
+  created: number;
+  updated: number;
+  ignored: number;
+}
+
+/** Réponse de `POST /api/database/import` après fusion ou remplacement transactionnel. */
+export interface ApiDatabaseImportResponse {
+  ok: boolean;
+  mode: 'merge' | 'replace';
+  counts: {
+    stock_references: ApiDatabaseImportTableCounts;
+    product_barcodes: ApiDatabaseImportTableCounts;
+    inventory_entries: ApiDatabaseImportTableCounts;
+  };
+  warnings: string[];
+  deleted?: {
+    inventory_entries: number;
+    product_barcodes: number;
+    stock_references: number;
+  };
 }
 
 function getApiBaseUrl(): string {
@@ -250,6 +285,45 @@ export const apiClient = {
     return requestJson<{ ok: boolean; deleted_id: string }>(
       `/api/scans/${encodeURIComponent(entryId)}`,
       { method: 'DELETE' }
+    );
+  },
+
+  /**
+   * Vide intégralement `inventory_entries`, `product_barcodes` et `stock_references`
+   * dans une transaction SQLite unique (`POST /api/database/reset`).
+   */
+  async resetDatabase(): Promise<ApiResetDatabaseResponse> {
+    return requestJson<ApiResetDatabaseResponse>(
+      '/api/database/reset',
+      { method: 'POST' },
+      10000
+    );
+  },
+
+  /** Exporte l'intégralité des trois tables SQLite (`GET /api/database/export`). */
+  async exportDatabase(): Promise<DatabaseBackupPayload> {
+    return requestJson<DatabaseBackupPayload>(
+      '/api/database/export',
+      { method: 'GET' },
+      15000
+    );
+  },
+
+  /**
+   * Restaure une sauvegarde JSON complète dans SQLite (`POST /api/database/import`).
+   * `merge` conserve l'existant, `replace` remplace atomiquement les trois tables.
+   */
+  async importDatabase(
+    payload: DatabaseBackupPayload,
+    mode: 'merge' | 'replace' = 'merge'
+  ): Promise<ApiDatabaseImportResponse> {
+    return requestJson<ApiDatabaseImportResponse>(
+      '/api/database/import',
+      {
+        method: 'POST',
+        body: JSON.stringify({ mode, payload }),
+      },
+      30000
     );
   },
 };

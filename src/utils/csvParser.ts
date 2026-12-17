@@ -58,25 +58,36 @@ function detectDelimiter(text: string): string {
     ',': 0,
   };
   let inQuotes = false;
+  let fieldHasContent = false;
   let recordsSeen = 0;
 
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (ch === '"') {
-      if (inQuotes && text[i + 1] === '"') {
-        i++;
-      } else {
-        inQuotes = !inQuotes;
+      if (inQuotes) {
+        if (text[i + 1] === '"') {
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else if (!fieldHasContent) {
+        inQuotes = true;
       }
-    } else if (!inQuotes) {
+      continue;
+    }
+    if (!inQuotes) {
       if (ch === '\t' || ch === ';' || ch === ',') {
         counts[ch]++;
+        fieldHasContent = false;
       } else if (ch === '\r' || ch === '\n') {
         if (ch === '\r' && text[i + 1] === '\n') {
           i++;
         }
         recordsSeen++;
+        fieldHasContent = false;
         if (recordsSeen >= 5) break;
+      } else if (!/\s/.test(ch)) {
+        fieldHasContent = true;
       }
     }
   }
@@ -107,24 +118,37 @@ function parseDelimitedRecords(text: string): ParsedTabularRecord[] {
   let currentLine = 1;
   let recordStartLine = 1;
 
+  const pushField = () => {
+    row.push(current.trim());
+    current = '';
+  };
+
   for (let i = 0; i < cleanText.length; i++) {
     const ch = cleanText[i];
 
     if (ch === '"') {
-      if (inQuotes && cleanText[i + 1] === '"') {
-        current += '"';
-        i++;
+      if (inQuotes) {
+        if (cleanText[i + 1] === '"') {
+          current += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else if (current.trim().length === 0) {
+        // Un guillemet n'ouvre un champ entre guillemets qu'en début de champ.
+        current = '';
+        inQuotes = true;
       } else {
-        inQuotes = !inQuotes;
+        // Guillemet isolé dans un champ non cité (ex. « 1/2" ») : conservé tel quel.
+        current += '"';
       }
     } else if (ch === delimiter && !inQuotes) {
-      row.push(current.trim());
-      current = '';
+      pushField();
     } else if ((ch === '\r' || ch === '\n') && !inQuotes) {
       if (ch === '\r' && cleanText[i + 1] === '\n') {
         i++;
       }
-      row.push(current.trim());
+      pushField();
       if (row.some((c) => c.length > 0)) {
         records.push({ lineNumber: recordStartLine, cols: row });
       }
@@ -143,7 +167,7 @@ function parseDelimitedRecords(text: string): ParsedTabularRecord[] {
     }
   }
 
-  row.push(current.trim());
+  pushField();
   if (row.some((c) => c.length > 0)) {
     records.push({ lineNumber: recordStartLine, cols: row });
   }
@@ -193,8 +217,17 @@ function normalizeHeader(header: string): string {
  * Indique si un intitulé de colonne normalisé désigne un code-barres.
  */
 function isBarcodeHeader(normalizedHeader: string): boolean {
-  return ['codebarre', 'barcode', 'ean', 'gtin', 'cb'].some((k) =>
-    normalizedHeader.includes(k)
+  if (!normalizedHeader) return false;
+  return (
+    ['codebarre', 'codeabarre', 'codesbarre', 'barcode', 'ean', 'gtin'].some((k) =>
+      normalizedHeader.includes(k)
+    ) ||
+    normalizedHeader === 'cb' ||
+    normalizedHeader === 'codecb' ||
+    normalizedHeader === 'codeean' ||
+    normalizedHeader === 'codegtin' ||
+    /^ean\d*$/.test(normalizedHeader) ||
+    /^gtin\d*$/.test(normalizedHeader)
   );
 }
 
@@ -202,10 +235,164 @@ function isBarcodeHeader(normalizedHeader: string): boolean {
  * Indique si un intitulé de colonne normalisé désigne un code article (à l'exclusion des codes-barres).
  */
 function isCodeArticleHeader(normalizedHeader: string): boolean {
-  if (isBarcodeHeader(normalizedHeader)) return false;
-  return ['codearticle', 'article', 'ref', 'reference', 'sku', 'code'].some(
-    (k) => normalizedHeader === k || normalizedHeader.includes(k)
+  if (!normalizedHeader || isBarcodeHeader(normalizedHeader)) return false;
+  const exactAliases = [
+    'codearticle',
+    'codearticles',
+    'codeart',
+    'article',
+    'articles',
+    'ref',
+    'reference',
+    'references',
+    'sku',
+    'code',
+    'codarticle',
+    'codeproduit',
+    'codeproduits',
+    'refarticle',
+    'refproduit',
+    'narticle',
+    'nref',
+    'nreference',
+    'numeroarticle',
+    'numeroref',
+    'numeroreference',
+  ];
+  const headerPattern =
+    /^(?:code|ref|reference|sku|n|no|num|numero)(?:de|d|du|del|des|la|le|l)*(?:article|articles|produit|produits|reference|references|ref)$/;
+  const knownPhrases = [
+    'codearticle',
+    'referencearticle',
+    'refarticle',
+    'articlecode',
+    'codeproduit',
+    'refproduit',
+  ];
+  return (
+    exactAliases.includes(normalizedHeader) ||
+    headerPattern.test(normalizedHeader) ||
+    knownPhrases.some((phrase) => normalizedHeader.includes(phrase))
   );
+}
+
+/**
+ * Indique si un intitulé de colonne normalisé désigne un emplacement.
+ */
+function isEmplacementHeader(normalizedHeader: string): boolean {
+  if (!normalizedHeader) return false;
+  return (
+    ['emplacement', 'emplacements', 'empl', 'emplace', 'localisation', 'location', 'loc', 'zone', 'rack', 'allee', 'allees'].includes(
+      normalizedHeader
+    ) ||
+    ['emplacement', 'localisation', 'location'].some((k) =>
+      normalizedHeader.includes(k)
+    ) ||
+    ['zonestockage', 'zonedestockage', 'alleedestockage', 'rackstockage'].includes(
+      normalizedHeader
+    )
+  );
+}
+
+/**
+ * Indique si un intitulé de colonne normalisé désigne une désignation / un libellé.
+ */
+function isDesignationHeader(normalizedHeader: string): boolean {
+  if (!normalizedHeader) return false;
+  return (
+    ['designation', 'libelle', 'description', 'intitule'].some((k) =>
+      normalizedHeader.includes(k)
+    ) ||
+    [
+      'nom',
+      'produit',
+      'label',
+      'desig',
+      'des',
+      'lib',
+      'nomarticle',
+      'nomproduit',
+      'libellearticle',
+      'libelleproduit',
+    ].includes(normalizedHeader)
+  );
+}
+
+/**
+ * Indique si un intitulé de colonne normalisé désigne un stock théorique / une quantité.
+ */
+function isStockHeader(normalizedHeader: string): boolean {
+  if (!normalizedHeader) return false;
+  return (
+    ['stock', 'theorique', 'quantite', 'qte', 'qty'].some((k) =>
+      normalizedHeader.includes(k)
+    ) ||
+    ['theo', 'quant'].includes(normalizedHeader)
+  );
+}
+
+interface StockColumnIndices {
+  barcodeIdx: number;
+  codeIdx: number;
+  empIdx: number;
+  desigIdx: number;
+  stockIdx: number;
+  matchedCount: number;
+}
+
+/**
+ * Mappe les colonnes d'un import de stock à partir des en-têtes normalisés,
+ * en réservant les colonnes techniques (`ref_id`, `id`) et les codes-barres.
+ */
+function detectStockColumns(firstCols: string[]): StockColumnIndices {
+  const reserved = new Set<number>();
+
+  const barcodeIdx = firstCols.findIndex(isBarcodeHeader);
+  if (barcodeIdx >= 0) reserved.add(barcodeIdx);
+
+  const refIdIdx = firstCols.findIndex(isRefIdHeader);
+  if (refIdIdx >= 0) reserved.add(refIdIdx);
+
+  const internalIdIdx = firstCols.findIndex(isInternalIdHeader);
+  if (internalIdIdx >= 0) reserved.add(internalIdIdx);
+
+  const codeIdx = firstCols.findIndex(
+    (c, idx) => !reserved.has(idx) && isCodeArticleHeader(c)
+  );
+  if (codeIdx >= 0) reserved.add(codeIdx);
+
+  const empIdx = firstCols.findIndex(
+    (c, idx) => !reserved.has(idx) && isEmplacementHeader(c)
+  );
+  if (empIdx >= 0) reserved.add(empIdx);
+
+  const desigIdx = firstCols.findIndex(
+    (c, idx) => !reserved.has(idx) && isDesignationHeader(c)
+  );
+  if (desigIdx >= 0) reserved.add(desigIdx);
+
+  const stockIdx = firstCols.findIndex(
+    (c, idx) => !reserved.has(idx) && isStockHeader(c)
+  );
+
+  const matchedCount = [barcodeIdx, codeIdx, empIdx, desigIdx, stockIdx].filter(
+    (idx) => idx >= 0
+  ).length;
+
+  return { barcodeIdx, codeIdx, empIdx, desigIdx, stockIdx, matchedCount };
+}
+
+/**
+ * Détermine si la première ligne correspond à un en-tête (au moins deux colonnes
+ * reconnues, ou une unique colonne d'en-tête) afin de ne pas confondre une ligne
+ * de données dont le code article commence par « REF » avec un en-tête.
+ */
+function isDetectedHeaderRow(cols: string[], matchedCount: number): boolean {
+  if (matchedCount >= 2) return true;
+  if (matchedCount === 1) {
+    return cols.filter((c) => c.trim().length > 0).length <= 1;
+  }
+  return false;
 }
 
 /**
@@ -241,29 +428,16 @@ function parseStockRecords(records: ParsedTabularRecord[]): {
   if (records.length === 0) return { rows: [], hasHeader: false, errors: [] };
 
   const firstCols = records[0].cols.map(normalizeHeader);
+  const {
+    barcodeIdx: barcodeIdxHeader,
+    codeIdx: codeIdxHeader,
+    empIdx: empIdxHeader,
+    desigIdx: desigIdxHeader,
+    stockIdx: stockIdxHeader,
+    matchedCount,
+  } = detectStockColumns(firstCols);
 
-  const barcodeIdxHeader = firstCols.findIndex(isBarcodeHeader);
-  const codeIdxHeader = firstCols.findIndex(
-    (c, idx) => idx !== barcodeIdxHeader && isCodeArticleHeader(c)
-  );
-  const empIdxHeader = firstCols.findIndex((c) =>
-    ['emplacement', 'loc', 'location', 'zone', 'rack', 'allee'].some((k) => c.includes(k))
-  );
-  const desigIdxHeader = firstCols.findIndex((c) =>
-    ['designation', 'libelle', 'nom', 'description', 'produit', 'label'].some((k) =>
-      c.includes(k)
-    )
-  );
-  const stockIdxHeader = firstCols.findIndex((c) =>
-    ['stock', 'theorique', 'qte', 'quantite', 'qty'].some((k) => c.includes(k))
-  );
-
-  const hasHeader =
-    codeIdxHeader !== -1 ||
-    desigIdxHeader !== -1 ||
-    empIdxHeader !== -1 ||
-    stockIdxHeader !== -1 ||
-    barcodeIdxHeader !== -1;
+  const hasHeader = isDetectedHeaderRow(records[0].cols, matchedCount);
 
   const dataStartIndex = hasHeader ? 1 : 0;
   const rows: ParsedStockImportRow[] = [];
@@ -274,61 +448,65 @@ function parseStockRecords(records: ParsedTabularRecord[]): {
     if (cols.every((c) => c === '')) continue;
 
     if (hasHeader) {
-      const code = codeIdxHeader >= 0 ? cols[codeIdxHeader] ?? '' : '';
-      if (!code.trim()) continue;
+      const code = (codeIdxHeader >= 0 ? cols[codeIdxHeader] ?? '' : '').trim();
+      if (!code) continue;
       const rawStock = stockIdxHeader >= 0 ? cols[stockIdxHeader] ?? '' : '';
       const parsedStock = stockIdxHeader >= 0 ? parseNumber(rawStock, 0) : 0;
       if (parsedStock < 0) {
         errors.push({
           lineNumber,
-          code_article: code.trim().toUpperCase(),
+          code_article: code.toUpperCase(),
           rawStock: rawStock.trim(),
-          message: `Ligne ${lineNumber} (${code.trim().toUpperCase()}) : stock théorique négatif interdit (${rawStock.trim()}).`,
+          message: `Ligne ${lineNumber} (${code.toUpperCase()}) : stock théorique négatif interdit (${rawStock.trim()}).`,
         });
         continue;
       }
-
+      const rawBarcode =
+        barcodeIdxHeader >= 0 ? (cols[barcodeIdxHeader] ?? '').trim() : '';
       rows.push({
         lineNumber,
-        emplacement: empIdxHeader >= 0 ? cols[empIdxHeader] ?? '' : '',
+        emplacement:
+          empIdxHeader >= 0 ? (cols[empIdxHeader] ?? '').trim() : '',
         code_article: code,
-        designation: desigIdxHeader >= 0 ? cols[desigIdxHeader] ?? '' : '',
+        designation:
+          desigIdxHeader >= 0 ? (cols[desigIdxHeader] ?? '').trim() : '',
         stock_theorique: roundQty(parsedStock),
-        barcode: barcodeIdxHeader >= 0 ? cols[barcodeIdxHeader] ?? '' : undefined,
+        barcode: rawBarcode ? rawBarcode : undefined,
       });
     } else {
       // Ordre standard sans en-tête : Emplacement ; Code Article ; Désignation ; Stock Théorique ; [Code-Barre]
       if (cols.length >= 4) {
-        const code = cols[1] ?? '';
+        const code = (cols[1] ?? '').trim();
         const rawStock = cols[3] ?? '';
         const parsedStock = parseNumber(rawStock, 0);
         if (parsedStock < 0) {
           errors.push({
             lineNumber,
-            code_article: code.trim().toUpperCase() || '(inconnu)',
+            code_article: code.toUpperCase() || '(inconnu)',
             rawStock: rawStock.trim(),
-            message: `Ligne ${lineNumber} (${code.trim().toUpperCase() || 'inconnu'}) : stock théorique négatif interdit (${rawStock.trim()}).`,
+            message: `Ligne ${lineNumber} (${code.toUpperCase() || 'inconnu'}) : stock théorique négatif interdit (${rawStock.trim()}).`,
           });
           continue;
         }
+        const rawBarcode = (cols[4] ?? '').trim();
         rows.push({
           lineNumber,
-          emplacement: cols[0] ?? '',
+          emplacement: (cols[0] ?? '').trim(),
           code_article: code,
-          designation: cols[2] ?? '',
+          designation: (cols[2] ?? '').trim(),
           stock_theorique: roundQty(parsedStock),
-          barcode: cols[4] || undefined,
+          barcode: rawBarcode ? rawBarcode : undefined,
         });
       } else if (cols.length === 3) {
-        const code = cols[0] ?? '';
+        const code = (cols[0] ?? '').trim();
         const rawStock = cols[2] ?? '';
         const parsedStock = parseNumber(rawStock, 0);
         if (parsedStock < 0) {
           errors.push({
             lineNumber,
-            code_article: code.trim().toUpperCase() || '(inconnu)',
+            code_article: code.toUpperCase() || '(inconnu)',
             rawStock: rawStock.trim(),
-            message: `Ligne ${lineNumber} (${code.trim().toUpperCase() || 'inconnu'}) : stock théorique négatif interdit (${rawStock.trim()}).`,
+            message: `Ligne ${lineNumber} (${code.toUpperCase() || 'inconnu'}) : stock théorique négatif interdit (${rawStock.trim()}).`,
           });
           continue;
         }
@@ -336,15 +514,23 @@ function parseStockRecords(records: ParsedTabularRecord[]): {
           lineNumber,
           emplacement: '',
           code_article: code,
-          designation: cols[1] ?? '',
+          designation: (cols[1] ?? '').trim(),
           stock_theorique: roundQty(parsedStock),
         });
       } else if (cols.length === 2) {
         rows.push({
           lineNumber,
           emplacement: '',
-          code_article: cols[0] ?? '',
-          designation: cols[1] ?? '',
+          code_article: (cols[0] ?? '').trim(),
+          designation: (cols[1] ?? '').trim(),
+          stock_theorique: 0,
+        });
+      } else if (cols.length === 1) {
+        rows.push({
+          lineNumber,
+          emplacement: '',
+          code_article: (cols[0] ?? '').trim(),
+          designation: '',
           stock_theorique: 0,
         });
       }
@@ -520,33 +706,16 @@ function parseStockRecordsForWizard(records: ParsedTabularRecord[]): {
   if (records.length === 0) return { rows: [], hasHeader: false };
 
   const firstCols = records[0].cols.map(normalizeHeader);
-  const barcodeIdx = firstCols.findIndex(isBarcodeHeader);
-  const refIdIdx = firstCols.findIndex(isRefIdHeader);
-  const codeIdx = firstCols.findIndex(
-    (c, idx) =>
-      idx !== barcodeIdx &&
-      idx !== refIdIdx &&
-      !isInternalIdHeader(c) &&
-      isCodeArticleHeader(c)
-  );
-  const empIdx = firstCols.findIndex((c) =>
-    ['emplacement', 'loc', 'location', 'zone', 'rack', 'allee'].some((k) => c.includes(k))
-  );
-  const desigIdx = firstCols.findIndex((c) =>
-    ['designation', 'libelle', 'nom', 'description', 'produit', 'label'].some((k) =>
-      c.includes(k)
-    )
-  );
-  const stockIdx = firstCols.findIndex((c) =>
-    ['stock', 'theorique', 'qte', 'quantite', 'qty'].some((k) => c.includes(k))
-  );
+  const {
+    barcodeIdx,
+    codeIdx,
+    empIdx,
+    desigIdx,
+    stockIdx,
+    matchedCount,
+  } = detectStockColumns(firstCols);
 
-  const hasHeader =
-    codeIdx !== -1 ||
-    desigIdx !== -1 ||
-    empIdx !== -1 ||
-    stockIdx !== -1 ||
-    barcodeIdx !== -1;
+  const hasHeader = isDetectedHeaderRow(records[0].cols, matchedCount);
 
   const dataStartIndex = hasHeader ? 1 : 0;
   const rows: WizardParsedRow<StockImportRow>[] = [];
@@ -585,6 +754,10 @@ function parseStockRecordsForWizard(records: ParsedTabularRecord[]): {
     } else {
       code_article = cols[0] ?? '';
     }
+
+    code_article = code_article.trim();
+    emplacement = emplacement.trim();
+    designation = designation.trim();
 
     if (!code_article.trim()) {
       parseErrors.push('Code article obligatoire manquant.');

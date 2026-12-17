@@ -6,7 +6,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient, ApiHttpError, ApiUnreachableError } from '../services/apiClient';
-import { inventoryRepo, StorageWriteResult } from '../services/inventoryRepository';
+import {
+  clearPendingFullRestore,
+  hasPendingFullRestore,
+  inventoryRepo,
+  StorageWriteResult,
+} from '../services/inventoryRepository';
 import {
   BackendStatus,
   ConsolidatedStockRow,
@@ -385,6 +390,19 @@ export function useInventoryData(): UseInventoryDataResult {
       const health = await apiClient.checkHealth();
       dbPathRef.current = health.db_path;
       dataDirRef.current = health.data_dir;
+
+      // Une restauration complète effectuée hors ligne doit remplacer SQLite dès le retour de l'API.
+      if (hasPendingFullRestore()) {
+        await apiClient.importDatabase(inventoryRepo.exportBackupPayload(), 'replace');
+        clearPendingFullRestore();
+        pendingEntryOpsRef.current = {
+          upserts: new Set<string>(),
+          deletes: new Set<string>(),
+          clear: false,
+          importPending: false,
+        };
+        persistPendingEntryOps();
+      }
 
       let catalog = await apiClient.getCatalog();
 

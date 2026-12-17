@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,16 +17,19 @@ import uvicorn
 from backend.db import (
     checkpoint_db,
     delete_scan_entry,
+    export_database,
     get_connection,
     get_data_dir,
     get_db_path,
     get_frontend_dir,
     get_summary,
+    import_database,
     init_db,
     list_product_barcodes,
     list_scans,
     list_stock_references,
     record_scan,
+    reset_all_tables,
     sync_catalog,
     update_scan_entry,
     utc_now_iso,
@@ -82,6 +85,19 @@ class CatalogSyncRequest(BaseModel):
     references: list[CatalogReferenceItem] = Field(default_factory=list)
     barcodes: list[CatalogBarcodeItem] = Field(default_factory=list)
     replace: bool = Field(default=False)
+
+
+class DatabaseImportRequest(BaseModel):
+    """Sauvegarde JSON complète et mode de restauration SQLite."""
+
+    mode: Literal["merge", "replace"] = Field(
+        default="merge",
+        description="`merge` conserve l'existant, `replace` remplace les trois tables.",
+    )
+    payload: dict[str, Any] = Field(
+        ...,
+        description="Objet JSON `schemaVersion: 1` contenant les trois tables relationnelles.",
+    )
 
 
 @asynccontextmanager
@@ -162,6 +178,30 @@ def sync_catalog_endpoint(payload: CatalogSyncRequest) -> dict[str, Any]:
             detail=str(exc),
         ) from exc
     return result
+
+
+@app.get("/api/database/export")
+def export_database_endpoint() -> dict[str, Any]:
+    """Exporte l'intégralité des trois tables SQLite avec métadonnées de version et horodatage."""
+    return export_database()
+
+
+@app.post("/api/database/import")
+def import_database_endpoint(request: DatabaseImportRequest) -> dict[str, Any]:
+    """Restaure une sauvegarde JSON complète dans SQLite (`merge` ou `replace`)."""
+    try:
+        return import_database(request.payload, mode=request.mode)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+
+@app.post("/api/database/reset")
+def reset_database_endpoint() -> dict[str, Any]:
+    """Vide intégralement les tables SQLite dans une transaction sûre (réinitialisation à blanc)."""
+    return reset_all_tables()
 
 
 @app.post("/api/shutdown")

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import math
 import os
 from pathlib import Path
 import re
@@ -855,6 +856,611 @@ def delete_scan_entry(entry_id: str, db_path: Path | None = None) -> bool:
             (entry_id.strip(),),
         )
     return cursor.rowcount > 0
+
+
+def reset_all_tables(db_path: Path | None = None) -> dict[str, Any]:
+    """Vide intégralement les trois tables métier dans une transaction SQLite unique.
+
+    Les suppressions sont exécutées dans l'ordre des dépendances (saisies, codes-barres,
+    références) et validées atomiquement par :func:`get_connection` (rollback complet en cas
+    d'erreur). La configuration de session/thème, stockée côté frontend, n'est pas concernée.
+    """
+    with get_connection(db_path) as conn:
+        deleted_entries = conn.execute("DELETE FROM inventory_entries").rowcount
+        deleted_barcodes = conn.execute("DELETE FROM product_barcodes").rowcount
+        deleted_references = conn.execute("DELETE FROM stock_references").rowcount
+
+    return {
+        "ok": True,
+        "deleted": {
+            "inventory_entries": int(deleted_entries),
+            "product_barcodes": int(deleted_barcodes),
+            "stock_references": int(deleted_references),
+        },
+    }
+
+
+_BACKUP_APP_ID = "inventaire-douchette"
+_BACKUP_SCHEMA_VERSION = 1
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Retourne ``True`` si ``value`` est un nombre fini (hors booléens)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
+
+
+def _validate_backup_payload(
+    payload: Any,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Valide et normalise la structure d'une sauvegarde JSON complète.
+
+    Lève ``ValueError`` si la structure est invalide ou si des doublons d'identifiants
+    ou de clés naturelles sont détectés. Les clés étrangères sont résolues lors de
+    l'import, car leur cible dépend du mode (fusion ou remplacement).
+    """
+    errors: list[str] = []
+    if not isinstance(payload, dict):
+        raise ValueError("La sauvegarde JSON doit contenir un objet racine.")
+
+    if payload.get("app") != _BACKUP_APP_ID:
+        errors.append(
+            'Identifiant applicatif invalide ou absent (`app: "inventaire-douchette"` attendu).'
+        )
+    if payload.get("schemaVersion") != _BACKUP_SCHEMA_VERSION:
+        errors.append("Version de schéma non prise en charge (`schemaVersion: 1` attendu).")
+
+    tables = payload.get("tables")
+    if not isinstance(tables, dict):
+        errors.append("Section `tables` manquante ou invalide.")
+        raise ValueError(" ".join(errors))
+
+    raw_refs = tables.get("stock_references")
+    raw_barcodes = tables.get("product_barcodes")
+    raw_entries = tables.get("inventory_entries")
+    if not isinstance(raw_refs, list):
+        errors.append("La table `tables.stock_references` doit être un tableau.")
+    if not isinstance(raw_barcodes, list):
+        errors.append("La table `tables.product_barcodes` doit être un tableau.")
+    if not isinstance(raw_entries, list):
+        errors.append("La table `tables.inventory_entries` doit être un tableau.")
+    if errors:
+        raise ValueError(" ".join(errors[:20]))
+
+    # 1. stock_references
+    clean_refs: list[dict[str, Any]] = []
+    seen_ref_ids: set[str] = set()
+    seen_ref_codes: set[str] = set()
+    for index, item in enumerate(raw_refs):
+        if not isinstance(item, dict):
+            errors.append(f"stock_references[{index}] : objet attendu.")
+            continue
+
+        ref_id = str(item.get("id") or "").strip()
+        code_article = normalize_code(str(item.get("code_article") or ""))
+        stock_raw = item.get("stock_theorique")
+
+        duplicate = False
+        if not ref_id:
+            errors.append(f"stock_references[{index}] : identifiant `id` manquant.")
+        elif ref_id in seen_ref_ids:
+            errors.append(f"stock_references[{index}] : identifiant dupliqué « {ref_id} ».")
+            duplicate = True
+        if not code_article:
+            errors.append(f"stock_references[{index}] : code article manquant.")
+        elif code_article in seen_ref_codes:
+            errors.append(f"stock_references[{index}] : code article dupliqué « {code_article} ».")
+            duplicate = True
+        if not _is_finite_number(stock_raw) or float(stock_raw) < 0:
+            errors.append(f"stock_references[{index}] : stock théorique invalide ou négatif.")
+
+        if duplicate or not ref_id or not code_article or not _is_finite_number(stock_raw):
+            continue
+
+        seen_ref_ids.add(ref_id)
+        seen_ref_codes.add(code_article)
+        clean_refs.append(
+            {
+                "id": ref_id,
+                "code_article": code_article,
+                "designation": str(item.get("designation") or "").strip() or code_article,
+                "emplacement_defaut": normalize_code(
+                    str(item.get("emplacement_defaut") or "")
+                ),
+                "stock_theorique": round_qty(float(stock_raw)),
+                "updated_at": str(item.get("updated_at") or "").strip() or utc_now_iso(),
+            }
+        )
+
+    # 2. product_barcodes
+    payload_ref_ids = {ref["id"] for ref in clean_refs}
+    payload_ref_code_by_id = {ref["id"]: ref["code_article"] for ref in clean_refs}
+    clean_barcodes: list[dict[str, Any]] = []
+    seen_bc_ids: set[str] = set()
+    seen_bc_values: set[str] = set()
+    for index, item in enumerate(raw_barcodes):
+        if not isinstance(item, dict):
+            errors.append(f"product_barcodes[{index}] : objet attendu.")
+            continue
+
+        bc_id = str(item.get("id") or "").strip()
+        ref_id = str(item.get("ref_id") or "").strip()
+        barcode = normalize_code(str(item.get("barcode") or ""))
+        code_article = normalize_code(str(item.get("code_article") or ""))
+        qty_raw = item.get("quantite_colis")
+        emplacement = str(item.get("emplacement") or "").strip()
+
+        duplicate = False
+        if not bc_id:
+            errors.append(f"product_barcodes[{index}] : identifiant `id` manquant.")
+        elif bc_id in seen_bc_ids:
+            errors.append(f"product_barcodes[{index}] : identifiant dupliqué « {bc_id} ».")
+            duplicate = True
+        if not barcode:
+            errors.append(f"product_barcodes[{index}] : code-barre manquant.")
+        elif barcode in seen_bc_values:
+            errors.append(f"product_barcodes[{index}] : code-barre dupliqué « {barcode} ».")
+            duplicate = True
+        if not ref_id:
+            errors.append(f"product_barcodes[{index}] : clé étrangère `ref_id` manquante.")
+        elif ref_id not in payload_ref_ids:
+            errors.append(
+                f"product_barcodes[{index}] ({barcode}) : clé étrangère `ref_id` « {ref_id} » introuvable dans stock_references."
+            )
+        if not _is_finite_number(qty_raw) or float(qty_raw) <= 0:
+            errors.append(
+                f"product_barcodes[{index}] : quantité par colis invalide (doit être > 0)."
+            )
+
+        if (
+            duplicate
+            or not bc_id
+            or not barcode
+            or ref_id not in payload_ref_ids
+            or not _is_finite_number(qty_raw)
+        ):
+            continue
+
+        seen_bc_ids.add(bc_id)
+        seen_bc_values.add(barcode)
+        clean_barcodes.append(
+            {
+                "id": bc_id,
+                "ref_id": ref_id,
+                "code_article": payload_ref_code_by_id[ref_id],
+                "barcode": barcode,
+                "quantite_colis": round_qty(float(qty_raw)),
+                "emplacement": normalize_code(emplacement) if emplacement else None,
+                "updated_at": str(item.get("updated_at") or "").strip() or utc_now_iso(),
+            }
+        )
+
+    # 3. inventory_entries
+    payload_ref_id_by_code = {ref["code_article"]: ref["id"] for ref in clean_refs}
+    clean_entries: list[dict[str, Any]] = []
+    seen_entry_ids: set[str] = set()
+    for index, item in enumerate(raw_entries):
+        if not isinstance(item, dict):
+            errors.append(f"inventory_entries[{index}] : objet attendu.")
+            continue
+
+        entry_id = str(item.get("id") or "").strip()
+        ref_id = str(item.get("ref_id") or "").strip()
+        code_article = normalize_code(str(item.get("code_article") or ""))
+        qty_raw = item.get("quantite")
+
+        duplicate = False
+        if not entry_id:
+            errors.append(f"inventory_entries[{index}] : identifiant `id` manquant.")
+        elif entry_id in seen_entry_ids:
+            errors.append(f"inventory_entries[{index}] : identifiant dupliqué « {entry_id} ».")
+            duplicate = True
+        if not ref_id and not code_article:
+            errors.append(
+                f"inventory_entries[{index}] : `ref_id` ou `code_article` obligatoire."
+            )
+        if not _is_finite_number(qty_raw) or float(qty_raw) <= 0:
+            errors.append(f"inventory_entries[{index}] : quantité invalide (doit être > 0).")
+
+        if duplicate or not entry_id or not _is_finite_number(qty_raw):
+            continue
+        if not ref_id and not code_article:
+            continue
+
+        resolved_ref_id = (
+            ref_id
+            if ref_id in payload_ref_ids
+            else payload_ref_id_by_code.get(code_article)
+        )
+        if resolved_ref_id is None:
+            errors.append(
+                f"inventory_entries[{index}] : référence parente introuvable (ref_id « {ref_id} », code article « {code_article} »)."
+            )
+            continue
+
+        canonical_code = payload_ref_code_by_id[resolved_ref_id]
+        seen_entry_ids.add(entry_id)
+        clean_entries.append(
+            {
+                "id": entry_id,
+                "emplacement": normalize_code(str(item.get("emplacement") or ""))
+                or "NON DÉFINI",
+                "ref_id": resolved_ref_id,
+                "code_article": canonical_code,
+                "designation": str(item.get("designation") or "").strip() or canonical_code,
+                "barcode_scanned": normalize_code(
+                    str(item.get("barcode_scanned") or "")
+                )
+                or canonical_code,
+                "quantite": round_qty(float(qty_raw)),
+                "timestamp": str(item.get("timestamp") or "").strip() or utc_now_iso(),
+            }
+        )
+
+    if errors:
+        raise ValueError(" ".join(errors[:20]))
+
+    return clean_refs, clean_barcodes, clean_entries
+
+
+def export_database(db_path: Path | None = None) -> dict[str, Any]:
+    """Exporte l'intégralité des trois tables relationnelles avec métadonnées horodatées."""
+    with get_connection(db_path) as conn:
+        references = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT id, code_article, designation, emplacement_defaut,
+                       stock_theorique, updated_at
+                FROM stock_references
+                ORDER BY code_article ASC
+                """
+            ).fetchall()
+        ]
+        barcodes = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT id, ref_id, code_article, barcode, quantite_colis,
+                       emplacement, updated_at
+                FROM product_barcodes
+                ORDER BY barcode ASC
+                """
+            ).fetchall()
+        ]
+        entries = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT id, emplacement, ref_id, code_article, designation,
+                       barcode_scanned, quantite, timestamp
+                FROM inventory_entries
+                ORDER BY timestamp DESC, rowid DESC
+                """
+            ).fetchall()
+        ]
+
+    return {
+        "schemaVersion": _BACKUP_SCHEMA_VERSION,
+        "app": _BACKUP_APP_ID,
+        "exportedAt": utc_now_iso(),
+        "source": "sqlite",
+        "counts": {
+            "stock_references": len(references),
+            "product_barcodes": len(barcodes),
+            "inventory_entries": len(entries),
+        },
+        "tables": {
+            "stock_references": references,
+            "product_barcodes": barcodes,
+            "inventory_entries": entries,
+        },
+    }
+
+
+def import_database(
+    payload: dict[str, Any],
+    *,
+    mode: str = "merge",
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Restaure une sauvegarde JSON complète dans SQLite.
+
+    ``mode="merge"`` conserve les lignes existantes et met à jour sur place par clé
+    naturelle (code article, code-barres, identifiant de saisie). ``mode="replace"``
+    vide d'abord les trois tables dans la même transaction, puis réinsère la sauvegarde
+    en préservant strictement les identifiants et l'historique de ``inventory_entries``.
+    """
+    if mode not in {"merge", "replace"}:
+        raise ValueError("Mode d'import invalide (`merge` ou `replace` attendu).")
+
+    clean_refs, clean_barcodes, clean_entries = _validate_backup_payload(payload)
+    warnings: list[str] = []
+    counts = {
+        "stock_references": {"created": 0, "updated": 0, "ignored": 0},
+        "product_barcodes": {"created": 0, "updated": 0, "ignored": 0},
+        "inventory_entries": {"created": 0, "updated": 0, "ignored": 0},
+    }
+    deleted: dict[str, int] | None = None
+
+    with get_connection(db_path) as conn:
+        if mode == "replace":
+            deleted = {
+                "inventory_entries": int(
+                    conn.execute("DELETE FROM inventory_entries").rowcount
+                ),
+                "product_barcodes": int(
+                    conn.execute("DELETE FROM product_barcodes").rowcount
+                ),
+                "stock_references": int(
+                    conn.execute("DELETE FROM stock_references").rowcount
+                ),
+            }
+
+        id_by_code: dict[str, str] = {}
+        known_ref_ids: set[str] = set()
+        for row in conn.execute("SELECT id, code_article FROM stock_references").fetchall():
+            id_by_code[str(row["code_article"])] = str(row["id"])
+            known_ref_ids.add(str(row["id"]))
+
+        incoming_ref_to_canonical: dict[str, str] = {}
+
+        # 1. Références articles
+        for ref in clean_refs:
+            code = ref["code_article"]
+            incoming_id = ref["id"]
+            existing_id = id_by_code.get(code)
+            if existing_id is not None:
+                conn.execute(
+                    """
+                    UPDATE stock_references
+                    SET designation = ?, emplacement_defaut = ?,
+                        stock_theorique = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        ref["designation"],
+                        ref["emplacement_defaut"],
+                        ref["stock_theorique"],
+                        ref["updated_at"],
+                        existing_id,
+                    ),
+                )
+                incoming_ref_to_canonical[incoming_id] = existing_id
+                counts["stock_references"]["updated"] += 1
+                continue
+
+            final_id = incoming_id
+            if final_id in known_ref_ids:
+                final_id = generate_id("ref")
+                warnings.append(
+                    f"Référence {code} : identifiant « {incoming_id} » déjà utilisé, régénéré en « {final_id} »."
+                )
+
+            conn.execute(
+                """
+                INSERT INTO stock_references (
+                    id, code_article, designation, emplacement_defaut,
+                    stock_theorique, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    final_id,
+                    code,
+                    ref["designation"],
+                    ref["emplacement_defaut"],
+                    ref["stock_theorique"],
+                    ref["updated_at"],
+                ),
+            )
+            id_by_code[code] = final_id
+            known_ref_ids.add(final_id)
+            incoming_ref_to_canonical[incoming_id] = final_id
+            counts["stock_references"]["created"] += 1
+
+        # 2. Codes-barres
+        for bc in clean_barcodes:
+            incoming_ref_id = bc["ref_id"]
+            code_article = bc["code_article"]
+            target_ref_id = incoming_ref_to_canonical.get(incoming_ref_id) or id_by_code.get(
+                code_article
+            )
+
+            if target_ref_id is None:
+                parent = conn.execute(
+                    "SELECT id, code_article FROM stock_references WHERE id = ?",
+                    (incoming_ref_id,),
+                ).fetchone()
+                if parent is not None:
+                    target_ref_id = str(parent["id"])
+                    incoming_ref_to_canonical[incoming_ref_id] = target_ref_id
+                    code_article = str(parent["code_article"])
+
+            if target_ref_id is None:
+                warnings.append(
+                    f"Code-barres {bc['barcode']} ignoré : référence parente « {incoming_ref_id} » introuvable."
+                )
+                counts["product_barcodes"]["ignored"] += 1
+                continue
+
+            parent = conn.execute(
+                "SELECT code_article FROM stock_references WHERE id = ?",
+                (target_ref_id,),
+            ).fetchone()
+            if parent is None:
+                warnings.append(
+                    f"Code-barres {bc['barcode']} ignoré : référence parente introuvable."
+                )
+                counts["product_barcodes"]["ignored"] += 1
+                continue
+            target_code = str(parent["code_article"])
+
+            existing = conn.execute(
+                "SELECT id, ref_id FROM product_barcodes WHERE barcode = ?",
+                (bc["barcode"],),
+            ).fetchone()
+            if existing is not None:
+                if str(existing["ref_id"]) != target_ref_id:
+                    warnings.append(
+                        f"Code-barres {bc['barcode']} ignoré : déjà rattaché à une autre référence."
+                    )
+                    counts["product_barcodes"]["ignored"] += 1
+                    continue
+                conn.execute(
+                    """
+                    UPDATE product_barcodes
+                    SET ref_id = ?, code_article = ?, quantite_colis = ?,
+                        emplacement = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        target_ref_id,
+                        target_code,
+                        bc["quantite_colis"],
+                        bc["emplacement"],
+                        bc["updated_at"],
+                        str(existing["id"]),
+                    ),
+                )
+                counts["product_barcodes"]["updated"] += 1
+                continue
+
+            final_id = bc["id"]
+            if conn.execute(
+                "SELECT 1 FROM product_barcodes WHERE id = ?", (final_id,)
+            ).fetchone():
+                final_id = generate_id("bc")
+                warnings.append(
+                    f"Code-barres {bc['barcode']} : identifiant « {bc['id']} » déjà utilisé, régénéré."
+                )
+
+            conn.execute(
+                """
+                INSERT INTO product_barcodes (
+                    id, ref_id, code_article, barcode, quantite_colis,
+                    emplacement, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    final_id,
+                    target_ref_id,
+                    target_code,
+                    bc["barcode"],
+                    bc["quantite_colis"],
+                    bc["emplacement"],
+                    bc["updated_at"],
+                ),
+            )
+            counts["product_barcodes"]["created"] += 1
+
+        # 3. Saisies / historique inventory_entries
+        for entry in clean_entries:
+            incoming_ref_id = entry["ref_id"]
+            code_article = entry["code_article"]
+            target_ref_id = incoming_ref_to_canonical.get(incoming_ref_id) or id_by_code.get(
+                code_article
+            )
+
+            if target_ref_id is None:
+                parent = conn.execute(
+                    "SELECT id, code_article, designation FROM stock_references WHERE id = ?",
+                    (incoming_ref_id,),
+                ).fetchone()
+                if parent is not None:
+                    target_ref_id = str(parent["id"])
+                    incoming_ref_to_canonical[incoming_ref_id] = target_ref_id
+                    code_article = str(parent["code_article"])
+
+            if target_ref_id is None:
+                warnings.append(
+                    f"Saisie {entry['id']} ignorée : référence parente « {incoming_ref_id or code_article} » introuvable."
+                )
+                counts["inventory_entries"]["ignored"] += 1
+                continue
+
+            parent = conn.execute(
+                "SELECT code_article, designation FROM stock_references WHERE id = ?",
+                (target_ref_id,),
+            ).fetchone()
+            if parent is None:
+                warnings.append(
+                    f"Saisie {entry['id']} ignorée : référence parente introuvable."
+                )
+                counts["inventory_entries"]["ignored"] += 1
+                continue
+
+            target_code = str(parent["code_article"])
+            target_designation = str(parent["designation"])
+            designation = entry["designation"] or target_designation
+            barcode_scanned = entry["barcode_scanned"] or target_code
+
+            existing = conn.execute(
+                "SELECT id FROM inventory_entries WHERE id = ?",
+                (entry["id"],),
+            ).fetchone()
+            if existing is not None:
+                conn.execute(
+                    """
+                    UPDATE inventory_entries
+                    SET emplacement = ?, ref_id = ?, code_article = ?, designation = ?,
+                        barcode_scanned = ?, quantite = ?, timestamp = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        entry["emplacement"],
+                        target_ref_id,
+                        target_code,
+                        designation,
+                        barcode_scanned,
+                        entry["quantite"],
+                        entry["timestamp"],
+                        str(existing["id"]),
+                    ),
+                )
+                counts["inventory_entries"]["updated"] += 1
+                continue
+
+            final_id = entry["id"]
+            if conn.execute(
+                "SELECT 1 FROM inventory_entries WHERE id = ?", (final_id,)
+            ).fetchone():
+                final_id = generate_id("ent")
+                warnings.append(
+                    f"Saisie {entry['id']} : identifiant déjà utilisé, régénéré."
+                )
+
+            conn.execute(
+                """
+                INSERT INTO inventory_entries (
+                    id, emplacement, ref_id, code_article, designation,
+                    barcode_scanned, quantite, timestamp
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    final_id,
+                    entry["emplacement"],
+                    target_ref_id,
+                    target_code,
+                    designation,
+                    barcode_scanned,
+                    entry["quantite"],
+                    entry["timestamp"],
+                ),
+            )
+            counts["inventory_entries"]["created"] += 1
+
+    result: dict[str, Any] = {
+        "ok": True,
+        "mode": mode,
+        "counts": counts,
+        "warnings": warnings[:50],
+    }
+    if deleted is not None:
+        result["deleted"] = deleted
+    return result
 
 
 def get_summary(db_path: Path | None = None) -> dict[str, Any]:
