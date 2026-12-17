@@ -73,6 +73,7 @@ src/
 ├── utils/
 │   ├── codeUtils.ts                            # Normalisation, arrondi, UUID et parsing CODE@QTE
 │   ├── csvParser.ts                            # Parseur CSV/TSV/XLSX tolérant pour imports
+│   ├── entryGrouping.ts                        # Regroupement UI du journal brut + écart / manque vs stock_th
 │   ├── hybridSearch.ts                         # Moteur de recherche exacte/préfixe + floue
 │   ├── sound.ts                                # Synthèse audio Web Audio API
 │   └── tableUtils.ts                           # Tri multi-colonnes, filtres et presse-papier
@@ -136,6 +137,7 @@ src/
 #### Utilitaires (`src/utils/`)
 - **`src/utils/codeUtils.ts`** : Normalise les codes (`normalizeCode`), arrondit les quantités à 4 décimales (`roundQty`), valide les décimaux saisis (`parseStrictDecimal`), génère des identifiants préfixés (`generateId`) et analyse les trames douchette `CODE@QTE` (`parseScanTrame`).
 - **`src/utils/csvParser.ts`** : Détecte automatiquement le délimiteur (`\t`, `;`, `,`), gère les guillemets et en-têtes heuristiques, parse les imports de stock (`parseStockImportText`, avec rejet des stocks théoriques négatifs) et de multi-codes-barres (`parseBarcodeImportText`).
+- **`src/utils/entryGrouping.ts`** : Dérive côté UI les lignes agrégées du journal brut append-only `inventory_entries` (par article + emplacement ou article consolidé), calcule `total_entree`, `total_article`, `ecart = total_article - stock_theorique`, `manque = max(0, -ecart)` et expose les filtres « Manques » / « Écarts » sans aucune écriture en base.
 - **`src/utils/hybridSearch.ts`** : Pré-indexe les champs (`buildSearchableFields`), normalise sans accents (`normalizeSearchText`) et exécute une recherche classée par score (`runHybridSearchScored`, exposé aussi via `runHybridSearch`) combinant correspondance exacte, préfixe, sous-chaîne et distance de Damerau-Levenshtein bornée (`boundedDamerauLevenshtein`). Un score minimal (`MIN_HYBRID_SEARCH_SCORE`) écarte les correspondances trop faibles, et `isTopMatch` signale les identifiants exacts ainsi que les 3 meilleurs candidats pour l'affichage du badge **Pertinent**.
 - **`src/utils/sound.ts`** : Synthétise des signaux audio non bloquants via `AudioContext` (`playSuccessBeep`, `playErrorBuzz`, `playLocationTone`) selon l'état sonore de session.
 - **`src/utils/tableUtils.ts`** : Tri multi-colonnes, filtres texte/numériques, détection des cibles interactives et copie presse-papier.
@@ -156,7 +158,7 @@ src/
 - **`src/components/references/NewReferenceForm.tsx`** : Formulaire compact créant une nouvelle référence article en empêchant l'écrasement d'un code existant et les stocks négatifs.
 - **`src/components/references/ReferencesView.tsx`** : Vue principale du référentiel à deux onglets (`Liste des codes-barres` et `Références articles`) intégrant recherche hybride, filtre déroulant par emplacement, édition inline, ajustement de colisage et chargement des jeux de test. Les imports n'y figurent plus : les exports CSV/XLSX/PDF sont des boutons d'icônes compactes avec `title` et `aria-label`.
 - **`src/components/report/InventoryReportView.tsx`** : Vue de synthèse affichant les 4 indicateurs clés, les filtres par statut (`all`, `variance`, `match`, `uncounted`), le tableau paginé des écarts, les exports CSV/PDF en icônes avec info-bulles et les actions confirmées de maintenance de la base locale.
-- **`src/components/scanner/RecentEntriesTable.tsx`** : Journal paginé des saisies douchette permettant d'ajuster rapidement les quantités (`+/-`), supprimer une ligne ou vider le journal avec confirmation inline.
+- **`src/components/scanner/RecentEntriesTable.tsx`** : Journal paginé des saisies douchette regroupées (par article + emplacement ou article consolidé), avec cumul, comparaison au stock théorique, badge manque / surplus / conforme, filtre « Manques uniquement », dépliage `×N` vers l'historique brut append-only, ajustement rapide (`+/-`), suppression d'un scan ou vidage du journal avec confirmation inline.
 - **`src/components/scanner/ScannerWorkspace.tsx`** : Poste de travail de scan orchestrant la barre d'emplacement, le champ de douchette à focus verrouillable (`lockFocus`), la bascule sonore, la résolution de trames, le retour visuel du dernier scan et le journal récent. Lorsque la base est vide, un lien renvoie vers **Base de données** pour importer le stock.
 - **`src/components/scanner/SessionLocationBar.tsx`** : Bandeau de session affichant l'emplacement actif forcé, les actions `Modifier Emplacement` / `Annuler Emplacement` et les raccourcis vers les emplacements existants.
 - **`src/components/scanner/UnknownCodePanel.tsx`** : Interface de résolution immédiate d'un code inconnu permettant soit de le rattacher à un article filtré (avec quantité scannée et colisage distincts), soit de créer la référence associée à la volée.
