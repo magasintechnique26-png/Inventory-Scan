@@ -25,6 +25,7 @@ import {
   StockReference,
 } from '../types/inventory';
 import { generateId, normalizeCode, roundQty } from '../utils/codeUtils';
+import { computeStockVariance } from '../utils/entryGrouping';
 import { createDemoSeed, createStressSeed } from './seedData';
 
 /**
@@ -202,11 +203,51 @@ const STORAGE_KEYS = {
   INITIALIZED: 'inv_sqlite_ready_initialized_v1',
 } as const;
 
+/**
+ * Clé `sessionStorage` de l'emplacement actif. `sessionStorage` étant propre à chaque
+ * fenêtre Electron (ou onglet navigateur), deux sessions peuvent scanner sur des
+ * emplacements différents sans écraser la préférence globale.
+ */
+const SESSION_ACTIVE_LOCATION_KEY = 'inv_session_active_location_v1';
+
 const DEFAULT_SESSION: SessionConfig = {
   activeEmplacement: '',
   soundEnabled: true,
   lockFocus: true,
 };
+
+/** Lit l'emplacement actif propre à la fenêtre courante (`null` si aucun override). */
+function readSessionActiveEmplacement(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(SESSION_ACTIVE_LOCATION_KEY);
+    return raw === null ? null : normalizeCode(raw);
+  } catch {
+    return null;
+  }
+}
+
+/** Persiste l'emplacement actif uniquement pour la fenêtre courante. */
+function writeSessionActiveEmplacement(emplacement: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    window.sessionStorage.setItem(SESSION_ACTIVE_LOCATION_KEY, normalizeCode(emplacement));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Supprime l'override de session afin de revenir à la préférence globale. */
+function clearSessionActiveEmplacement(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(SESSION_ACTIVE_LOCATION_KEY);
+  } catch {
+    // Ignore les erreurs d'accès au stockage navigateur
+  }
+}
+
 
 /** Vérifie qu'une valeur désérialisée est un objet simple (hors `null` et tableaux). */
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -532,11 +573,15 @@ class LocalStorageInventoryRepository implements InventoryRepository {
 
   /** @inheritdoc */
   getSessionConfig(): SessionConfig {
-    return this.readObjectTable<SessionConfig>(
+    const globalConfig = this.readObjectTable<SessionConfig>(
       STORAGE_KEYS.SESSION,
       DEFAULT_SESSION,
       sanitizeSessionConfig
     );
+    const sessionEmplacement = readSessionActiveEmplacement();
+    return sessionEmplacement === null
+      ? globalConfig
+      : { ...globalConfig, activeEmplacement: sessionEmplacement };
   }
 
   /** @inheritdoc */
@@ -611,7 +656,9 @@ class LocalStorageInventoryRepository implements InventoryRepository {
     return refs.map((ref) => {
       const agg = entriesByRefId.get(ref.id);
       const quantite_comptee = agg ? roundQty(agg.total) : 0;
-      const ecart = roundQty(quantite_comptee - ref.stock_theorique);
+      // Même helper que le journal et la vue « Écarts & Export » : pas de formule dupliquée.
+      const variance = computeStockVariance(quantite_comptee, ref.stock_theorique);
+      const ecart = variance.ecart ?? 0;
       return {
         reference: ref,
         barcodes: barcodesByRef.get(ref.id) ?? [],
@@ -673,14 +720,41 @@ class LocalStorageInventoryRepository implements InventoryRepository {
   updateSessionConfig(
     patch: Partial<SessionConfig>
   ): { ok: true; session: SessionConfig } | { ok: false; error: string } {
+    const current = this.getSessionConfig();
     const next: SessionConfig = {
-      ...this.getSessionConfig(),
+      ...current,
       ...patch,
     };
-    const writeRes = this.writeTable(STORAGE_KEYS.SESSION, next);
-    if (!writeRes.ok) {
-      return writeRes;
+
+    // L'emplacement actif est isolé par fenêtre : `sessionStorage` ne fuit pas vers
+    // les autres sessions, alors que le son et le verrouillage du focus restent globaux.
+    if (patch.activeEmplacement !== undefined) {
+      const normalized = normalizeCode(patch.activeEmplacement);
+      if (!writeSessionActiveEmplacement(normalized)) {
+        return {
+          ok: false,
+          error: 'Impossible de mémoriser l’emplacement actif de cette session.',
+        };
+      }
+      next.activeEmplacement = normalized;
     }
+
+    if (patch.soundEnabled !== undefined || patch.lockFocus !== undefined) {
+      const globalConfig = this.readObjectTable<SessionConfig>(
+        STORAGE_KEYS.SESSION,
+        DEFAULT_SESSION,
+        sanitizeSessionConfig
+      );
+      const writeRes = this.writeTable(STORAGE_KEYS.SESSION, {
+        ...globalConfig,
+        soundEnabled: next.soundEnabled,
+        lockFocus: next.lockFocus,
+      });
+      if (!writeRes.ok) {
+        return writeRes;
+      }
+    }
+
     return { ok: true, session: next };
   }
 
@@ -698,8 +772,20 @@ class LocalStorageInventoryRepository implements InventoryRepository {
       input.reference.emplacement_defaut ||
       'NON DÉFINI';
 
-    const roundedEntryQty =
-      Number.isFinite(input.quantite) && input.quantite > 0 ? roundQty(input.quantite) : 1;
+    if (
+      typeof input.quantite !== 'number' ||
+      !Number.isFinite(input.quantite) ||
+      input.quantite <= 0
+    ) {
+      return {
+        ok: false,
+        error: 'La quantité doit être un nombre strictement supérieur à 0.',
+      };
+    }
+    const roundedEntryQty = roundQty(input.quantite);
+    if (roundedEntryQty <= 0) {
+      return { ok: false, error: 'La quantité est trop faible (arrondie à 0).' };
+    }
 
     const entry: InventoryEntry = {
       id: generateId('ent'),
@@ -708,7 +794,7 @@ class LocalStorageInventoryRepository implements InventoryRepository {
       code_article: input.reference.code_article,
       designation: input.reference.designation,
       barcode_scanned: normalizeCode(input.barcodeScanned) || input.reference.code_article,
-      quantite: roundedEntryQty > 0 ? roundedEntryQty : 1,
+      quantite: roundedEntryQty,
       timestamp: new Date().toISOString(),
     };
 
@@ -723,20 +809,44 @@ class LocalStorageInventoryRepository implements InventoryRepository {
 
   /** @inheritdoc */
   updateEntryQuantity(entryId: string, quantite: number): StorageWriteResult {
-    const rounded = Number.isFinite(quantite) && quantite > 0 ? roundQty(quantite) : 1;
-    const cleanQty = rounded > 0 ? rounded : 1;
-    const entries = this.getEntries().map((e) =>
-      e.id === entryId ? { ...e, quantite: cleanQty } : e
-    );
+    if (typeof quantite !== 'number' || !Number.isFinite(quantite) || quantite <= 0) {
+      return {
+        ok: false,
+        error: 'La quantité doit être un nombre strictement supérieur à 0.',
+      };
+    }
+    const cleanQty = roundQty(quantite);
+    if (cleanQty <= 0) {
+      return {
+        ok: false,
+        error: 'La quantité est trop faible (arrondie à 0).',
+      };
+    }
+
+    const entries = this.getEntries();
+    const idx = entries.findIndex((e) => e.id === entryId);
+    if (idx < 0) {
+      return {
+        ok: false,
+        error: `Saisie « ${entryId} » introuvable : mise à jour de quantité impossible.`,
+      };
+    }
+    entries[idx] = { ...entries[idx], quantite: cleanQty };
     return this.writeTable(STORAGE_KEYS.ENTRIES, entries);
   }
 
   /** @inheritdoc */
   updateEntryLocation(entryId: string, emplacement: string): StorageWriteResult {
     const cleanEmplacement = normalizeCode(emplacement) || 'NON DÉFINI';
-    const entries = this.getEntries().map((e) =>
-      e.id === entryId ? { ...e, emplacement: cleanEmplacement } : e
-    );
+    const entries = this.getEntries();
+    const idx = entries.findIndex((e) => e.id === entryId);
+    if (idx < 0) {
+      return {
+        ok: false,
+        error: `Saisie « ${entryId} » introuvable : mise à jour d’emplacement impossible.`,
+      };
+    }
+    entries[idx] = { ...entries[idx], emplacement: cleanEmplacement };
     return this.writeTable(STORAGE_KEYS.ENTRIES, entries);
   }
 
@@ -753,25 +863,49 @@ class LocalStorageInventoryRepository implements InventoryRepository {
 
   /** @inheritdoc */
   syncEntriesFromApi(entries: InventoryEntry[]): StorageWriteResult {
-    const normalized = entries.map((e) => ({
-      ...e,
-      emplacement: normalizeCode(e.emplacement) || 'NON DÉFINI',
-      code_article: normalizeCode(e.code_article),
-      barcode_scanned: normalizeCode(e.barcode_scanned),
-      quantite: roundQty(e.quantite),
-    }));
+    // La validation individuelle évite qu'une ligne corrompue côté API ne casse tout le cache.
+    const normalized: InventoryEntry[] = [];
+    for (const entry of entries) {
+      if (
+        !entry ||
+        typeof entry.quantite !== 'number' ||
+        !Number.isFinite(entry.quantite) ||
+        entry.quantite <= 0
+      ) {
+        // Une ligne distante invalide est écartée plutôt que corrigée arbitrairement.
+        continue;
+      }
+      const clean = sanitizeInventoryEntry(entry);
+      if (clean !== null) {
+        normalized.push(clean);
+      }
+    }
     return this.writeTable(STORAGE_KEYS.ENTRIES, normalized);
   }
 
   /** @inheritdoc */
   upsertEntryFromApi(entry: InventoryEntry): StorageWriteResult {
-    const normalized: InventoryEntry = {
-      ...entry,
-      emplacement: normalizeCode(entry.emplacement) || 'NON DÉFINI',
-      code_article: normalizeCode(entry.code_article),
-      barcode_scanned: normalizeCode(entry.barcode_scanned),
-      quantite: roundQty(entry.quantite),
-    };
+    if (!entry || typeof entry.id !== 'string' || !entry.id.trim()) {
+      return { ok: false, error: 'Saisie API invalide : identifiant manquant.' };
+    }
+    if (typeof entry.quantite !== 'number' || !Number.isFinite(entry.quantite)) {
+      return { ok: false, error: `Saisie API ${entry.id} invalide : quantité non numérique.` };
+    }
+    if (entry.quantite <= 0) {
+      return {
+        ok: false,
+        error: `Saisie API ${entry.id} refusée : la quantité doit être strictement supérieure à 0.`,
+      };
+    }
+
+    const normalized = sanitizeInventoryEntry(entry);
+    if (normalized === null) {
+      return {
+        ok: false,
+        error: `Saisie API ${entry.id} invalide : code article ou identifiant manquant.`,
+      };
+    }
+
     const entries = this.getEntries();
     const idx = entries.findIndex((e) => e.id === normalized.id);
     if (idx >= 0) {
@@ -941,14 +1075,17 @@ class LocalStorageInventoryRepository implements InventoryRepository {
     }
 
     const barcodes = this.getBarcodes();
-    const existing = barcodes.find((b) => b.barcode === cleanBarcode);
+    const existing = barcodes.find((b) => normalizeCode(b.barcode) === cleanBarcode);
     if (existing) {
       if (existing.ref_id === targetRef.id) {
-        return { ok: false, reason: 'Ce code-barre est déjà rattaché à cette référence.' };
+        return {
+          ok: false,
+          reason: `Doublon : le code-barre ${cleanBarcode} est déjà rattaché à cette référence.`,
+        };
       }
       return {
         ok: false,
-        reason: `Ce code-barre est déjà attribué à l'article ${existing.code_article}.`,
+        reason: `Doublon : le code-barre ${cleanBarcode} est déjà attribué à l'article ${existing.code_article}.`,
       };
     }
 
@@ -1983,6 +2120,7 @@ class LocalStorageInventoryRepository implements InventoryRepository {
       return r4;
     }
 
+    clearSessionActiveEmplacement();
     try {
       localStorage.setItem(STORAGE_KEYS.INITIALIZED, '1');
     } catch (error) {
@@ -2028,6 +2166,7 @@ class LocalStorageInventoryRepository implements InventoryRepository {
       return rSession;
     }
 
+    clearSessionActiveEmplacement();
     try {
       localStorage.setItem(STORAGE_KEYS.INITIALIZED, '1');
     } catch (error) {
@@ -2266,6 +2405,7 @@ class LocalStorageInventoryRepository implements InventoryRepository {
       return { ok: false, errors: [r4.error] };
     }
 
+    clearSessionActiveEmplacement();
     try {
       localStorage.setItem(STORAGE_KEYS.INITIALIZED, '1');
     } catch (error) {
@@ -2301,6 +2441,7 @@ class LocalStorageInventoryRepository implements InventoryRepository {
     });
     if (!r4.ok) return r4;
 
+    clearSessionActiveEmplacement();
     try {
       localStorage.setItem(STORAGE_KEYS.INITIALIZED, '1');
     } catch (error) {

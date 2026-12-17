@@ -211,7 +211,14 @@ export interface ConsolidatedStockRow {
 /**
  * Identifiant des vues principales de l'application.
  */
-export type AppView = 'dashboard' | 'scanner' | 'references' | 'report' | 'database' | 'settings';
+export type AppView =
+  | 'dashboard'
+  | 'scanner'
+  | 'references'
+  | 'barcodes'
+  | 'report'
+  | 'database'
+  | 'settings';
 
 /**
  * Structure complète d'une sauvegarde JSON horodatée de la base locale.
@@ -439,6 +446,10 @@ declare global {
       isDesktop: boolean;
       platform: string;
       onSavingBeforeQuit?: (callback: () => void) => () => void;
+      /** Ouvre un protocole externe (ex. `mailto:`) via le shell du système. */
+      openExternal?: (url: string) => Promise<boolean>;
+      /** Ouvre une nouvelle session/fenêtre Electron indépendante (Ctrl+N). */
+      openNewWindow?: () => Promise<boolean>;
     };
   }
 }
