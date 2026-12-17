@@ -27,6 +27,7 @@ import {
   parseStrictDecimal,
   roundQty,
 } from '../../utils/codeUtils';
+import { buildEntryGroups, GroupedEntryRow } from '../../utils/entryGrouping';
 import { playErrorBuzz, playLocationTone, playSuccessBeep } from '../../utils/sound';
 import { RecentEntriesTable } from './RecentEntriesTable';
 import { SessionLocationBar } from './SessionLocationBar';
@@ -181,13 +182,15 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
     return map;
   }, [entries]);
 
-  const stockTheoByCode = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const r of references) {
-      map.set(r.code_article, r.stock_theorique);
-    }
-    return map;
-  }, [references]);
+  /**
+   * Vue agrégée dérivée du journal brut append-only.
+   * Aucune fusion n'est persistée : le cumul et la comparaison au `stock_th`
+   * sont recalculés de façon synchrone dès que `entries` ou `references` changent.
+   */
+  const entryGroups = useMemo(
+    () => buildEntryGroups(entries, references),
+    [entries, references]
+  );
 
   /** Référence article indexée par code article et code-barres (affichage live à côté du champ de scan). */
   const articleByCode = useMemo(() => {
@@ -493,6 +496,111 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
     onDataChanged();
     focusScanner();
   };
+
+  /**
+   * Ajustement rapide d'un groupe agrégé depuis le journal :
+   * - `delta > 0` : ajoute un nouveau scan positif (journal append-only) sur l'emplacement du groupe ;
+   * - `delta < 0` : consomme la réduction sur les scans bruts du groupe, du plus récent au plus
+   *   ancien, en supprimant une ligne si elle tombe à zéro ou en réduisant sa quantité sinon.
+   *
+   * La réduction est plafonnée au cumul réel du groupe afin de ne jamais produire de quantité
+   * négative. Plusieurs appels API peuvent être nécessaires si le delta dépasse la quantité du
+   * scan le plus récent : le résultat reste déterministe et vérifiable ligne par ligne.
+   *
+   * Le cumul, le stock théorique et le manque sont recalculés par `buildEntryGroups`
+   * dès que le journal est rafraîchi (`onDataChanged`).
+   */
+  const handleGroupAdjust = useCallback(
+    async (group: GroupedEntryRow, delta: number): Promise<StorageWriteResult> => {
+      if (!Number.isFinite(delta) || delta === 0) {
+        return { ok: true };
+      }
+
+      if (delta > 0) {
+        const addQty = roundQty(delta);
+        if (addQty <= 0) {
+          return { ok: false, error: 'La quantité à ajouter est trop faible.' };
+        }
+
+        const reference = references.find(
+          (r) => r.code_article === group.code_article
+        );
+        if (!reference) {
+          return {
+            ok: false,
+            error: `Référence article ${group.code_article} introuvable pour l’ajout.`,
+          };
+        }
+
+        const input = {
+          reference,
+          barcodeScanned: group.code_article,
+          quantite: addQty,
+          emplacementOverride: group.primaryLocation,
+        };
+
+        if (onRecordScanEntry) {
+          const res = await onRecordScanEntry(input);
+          return res.ok ? { ok: true } : res;
+        }
+
+        const localRes = inventoryRepo.recordEntry(input);
+        return localRes.ok ? { ok: true } : localRes;
+      }
+
+      if (group.entries.length === 0) {
+        return { ok: false, error: 'Aucun scan brut à ajuster pour ce groupe.' };
+      }
+
+      // Plafonne la réduction au cumul réel : jamais de quantité négative, jamais de dépassement.
+      let remaining = roundQty(
+        Math.min(Math.abs(delta), Math.max(0, group.total_entree))
+      );
+      if (remaining <= 0) {
+        return { ok: true };
+      }
+
+      for (const entry of group.entries) {
+        if (remaining <= 0) break;
+        if (!Number.isFinite(entry.quantite) || entry.quantite <= 0) continue;
+
+        const take = roundQty(Math.min(entry.quantite, remaining));
+        if (take <= 0) continue;
+
+        if (take >= entry.quantite) {
+          // La ligne est entièrement consommée : suppression du scan brut.
+          const res = onDeleteScanEntry
+            ? await onDeleteScanEntry(entry.id)
+            : inventoryRepo.deleteEntry(entry.id);
+          if (!res.ok) return res;
+        } else {
+          // Réduction partielle : la quantité restante reste strictement positive.
+          const nextQty = roundQty(entry.quantite - take);
+          if (nextQty <= 0) {
+            const res = onDeleteScanEntry
+              ? await onDeleteScanEntry(entry.id)
+              : inventoryRepo.deleteEntry(entry.id);
+            if (!res.ok) return res;
+          } else {
+            const res = onUpdateScanQuantity
+              ? await onUpdateScanQuantity(entry.id, nextQty)
+              : inventoryRepo.updateEntryQuantity(entry.id, nextQty);
+            if (!res.ok) return res;
+          }
+        }
+
+        remaining = roundQty(remaining - take);
+      }
+
+      return { ok: true };
+    },
+    [
+      references,
+      onRecordScanEntry,
+      onUpdateScanQuantity,
+      onDeleteScanEntry,
+    ]
+  );
 
   const notifySessionChanged = onSessionChanged ?? onDataChanged;
 
@@ -879,8 +987,7 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
 
       <RecentEntriesTable
         entries={entries}
-        countedByCode={countedByCode}
-        stockTheoByCode={stockTheoByCode}
+        entryGroups={entryGroups}
         isSidebarOpen={isSidebarOpen}
         onDataChanged={onDataChanged}
         onCleared={() => setLastFeedback(null)}
@@ -895,6 +1002,7 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
         onClearAllScans={onClearAllScans}
         selectedEntryId={editingEntry?.id ?? null}
         onSelectEntry={handleSelectEntryForEdit}
+        onAdjustGroup={handleGroupAdjust}
       />
     </div>
   );

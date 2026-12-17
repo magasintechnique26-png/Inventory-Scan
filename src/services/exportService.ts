@@ -13,8 +13,14 @@ import {
   ProductBarcode,
   StockReference,
 } from '../types/inventory';
+import { normalizeCode, roundQty } from '../utils/codeUtils';
 
 const FORMULA_TRIGGER_RE = /^[\s]*[=+\-@\t\r\n]/;
+
+/** Nom du fichier Excel de l'état d'inventaire. */
+export const ETAT_INVENTAIRE_FILENAME = 'Etat_invantaire.xlsx';
+/** Nom de la feuille Excel de l'état d'inventaire. */
+export const ETAT_INVENTAIRE_SHEET = 'Etat_invantaire';
 
 /**
  * Neutralise les chaînes susceptibles d'être interprétées comme des formules par Excel/LibreOffice.
@@ -42,37 +48,265 @@ function escapeCsvCell(value: string | number): string {
   return safe;
 }
 
+/** Ligne d'état d'inventaire consolidée par référence article. */
+export interface EtatInventaireRow {
+  /** Emplacements distincts regroupés (ex. `A-01-01, A-01-02`). */
+  emplacements: string;
+  /** Code article de la référence. */
+  code_article: string;
+  /** Désignation de la référence. */
+  designation: string;
+  /** Stock théorique de la référence. */
+  stock_theorique: number;
+  /** Cumul strict des quantités comptées pour la référence. */
+  quantite_comptee: number;
+  /** Écart cohérent `quantite_comptee - stock_theorique`. */
+  ecart: number;
+  /** Date `JJ/MM/AAAA` du dernier scan, ou `—` si la référence n'a jamais été scannée. */
+  date: string;
+}
+
+/** Formate un horodatage ISO en date française `JJ/MM/AAAA`. */
+function formatDateFr(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return '—';
+  const day = String(parsed.getDate()).padStart(2, '0');
+  const month = String(parsed.getMonth() + 1).padStart(2, '0');
+  return `${day}/${month}/${parsed.getFullYear()}`;
+}
+
+/** Cellule de date la plus récente entre deux horodatages ISO. */
+function maxIsoDate(current: string | null, candidate: string | null): string | null {
+  if (!candidate) return current;
+  if (!current) return candidate;
+  return candidate > current ? candidate : current;
+}
+
 /**
- * Construit le contenu CSV du rapport consolidé d'écarts (Stock théorique vs Quantité comptée).
+ * Consolide strictement les lignes par référence article : les fragmentations
+ * éventuelles sont fusionnées, les quantités cumulées et arrondies à 4 décimales,
+ * les emplacements dédoublonnés et la date retenue est le dernier scan.
  */
-export function buildConsolidatedCsv(rows: ConsolidatedStockRow[]): string {
+export function consolidateEtatInventaireRows(
+  rows: readonly ConsolidatedStockRow[]
+): EtatInventaireRow[] {
+  const groups = new Map<
+    string,
+    {
+      code_article: string;
+      designation: string;
+      stock_theorique: number;
+      quantite_comptee: number;
+      scannedLocations: Set<string>;
+      defaultLocation: string;
+      last_scan_at: string | null;
+    }
+  >();
+
+  for (const row of rows) {
+    const code = normalizeCode(row.reference.code_article);
+    const key = code || row.reference.id;
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        code_article: row.reference.code_article,
+        designation: row.reference.designation,
+        stock_theorique: Number.isFinite(row.reference.stock_theorique)
+          ? roundQty(row.reference.stock_theorique)
+          : 0,
+        quantite_comptee: 0,
+        scannedLocations: new Set<string>(),
+        defaultLocation: row.reference.emplacement_defaut || '',
+        last_scan_at: null,
+      };
+      groups.set(key, group);
+    } else if (!group.defaultLocation && row.reference.emplacement_defaut) {
+      group.defaultLocation = row.reference.emplacement_defaut;
+    }
+
+    if (!group.designation && row.reference.designation) {
+      group.designation = row.reference.designation;
+    }
+
+    const quantity = Number.isFinite(row.quantite_comptee) ? row.quantite_comptee : 0;
+    group.quantite_comptee = roundQty(group.quantite_comptee + quantity);
+    group.last_scan_at = maxIsoDate(group.last_scan_at, row.last_scan_at);
+
+    for (const emplacement of row.emplacements_scannes) {
+      if (emplacement) group.scannedLocations.add(emplacement);
+    }
+  }
+
+  return Array.from(groups.values()).map((group) => {
+    const locations =
+      group.scannedLocations.size > 0
+        ? Array.from(group.scannedLocations)
+        : group.defaultLocation
+        ? [group.defaultLocation]
+        : [];
+    return {
+      emplacements: locations.sort((a, b) => a.localeCompare(b, 'fr')).join(', '),
+      code_article: group.code_article,
+      designation: group.designation,
+      stock_theorique: group.stock_theorique,
+      quantite_comptee: group.quantite_comptee,
+      ecart: roundQty(group.quantite_comptee - group.stock_theorique),
+      date: formatDateFr(group.last_scan_at),
+    };
+  });
+}
+
+const ETAT_TITLE =
+  'INVENTAIRE DES ÉCARTS — RAPPORT DE RAPPROCHEMENT (STOCK THÉORIQUE VS COMPTÉ)';
+const ETAT_HEADER_BG = '#1F2937';
+const ETAT_HEADER_TEXT = '#FFFFFF';
+const ETAT_BORDER = '#D1D5DB';
+const ETAT_ALT_BG = '#F3F4F6';
+const ETAT_TOTAL_BG = '#E5E7EB';
+
+/** Construit une cellule stylée de l'état d'inventaire. */
+function buildEtatCell(
+  value: string | number,
+  options: {
+    numeric?: boolean;
+    bold?: boolean;
+    background?: string;
+    header?: boolean;
+    wrap?: boolean;
+    center?: boolean;
+    columnSpan?: number;
+    height?: number;
+  } = {}
+): Row[number] {
+  const style = {
+    borderColor: ETAT_BORDER,
+    borderStyle: 'thin' as const,
+    backgroundColor: options.header ? ETAT_HEADER_BG : options.background,
+    fontWeight: options.bold || options.header ? ('bold' as const) : undefined,
+    textColor: options.header ? ETAT_HEADER_TEXT : undefined,
+    wrap: options.wrap,
+    columnSpan: options.columnSpan,
+    height: options.height,
+  };
+  if (typeof value === 'number') {
+    const normalized = roundQty(value);
+    return {
+      value: normalized,
+      type: Number,
+      format: Number.isInteger(normalized) ? '#,##0' : '#,##0.####',
+      align: 'right',
+      ...style,
+    };
+  }
+  return {
+    value,
+    type: String,
+    align: options.center ? 'center' : options.numeric ? 'right' : 'left',
+    ...style,
+  };
+}
+
+/** Calcule une largeur de colonne adaptée au contenu, sans dépasser un plafond raisonnable. */
+function computeColumnWidth(values: readonly string[], minimum: number, maximum: number): number {
+  const longest = values.reduce((max, value) => Math.max(max, value.length), 0);
+  return Math.min(maximum, Math.max(minimum, longest + 2));
+}
+
+/**
+ * Génère et déclenche le téléchargement de l'état d'inventaire Excel (`.xlsx`) :
+ * feuille unique `Etat_invantaire`, sans bandeau d'information, consolidé par article.
+ */
+export async function downloadEtatInventaireXlsx(
+  filename: string,
+  rows: readonly ConsolidatedStockRow[]
+): Promise<void> {
+  const data = consolidateEtatInventaireRows(rows);
+
   const headers = [
-    'Emplacement Défaut',
-    'Emplacements Scannés',
+    'Emplacements',
     'Code Article',
     'Désignation',
     'Stock Théorique',
     'Quantité Comptée',
     'Écart',
-    'Codes-Barres Associés',
+    'Date',
+  ] as const;
+
+  const titleRow: Row = [
+    buildEtatCell(ETAT_TITLE, {
+      header: true,
+      center: true,
+      columnSpan: headers.length,
+      height: 28,
+    }),
   ];
 
-  const lines = [
-    headers.join(';'),
-    ...rows.map((r) =>
-      [
-        escapeCsvCell(r.reference.emplacement_defaut),
-        escapeCsvCell(r.emplacements_scannes.join(' | ')),
-        escapeCsvCell(r.reference.code_article),
-        escapeCsvCell(r.reference.designation),
-        escapeCsvCell(r.reference.stock_theorique),
-        escapeCsvCell(r.quantite_comptee),
-        escapeCsvCell(r.ecart),
-        escapeCsvCell(r.barcodes.map((b) => b.barcode).join(' | ')),
-      ].join(';')
-    ),
+  const headerRow: Row = headers.map((label, index) =>
+    buildEtatCell(label, { header: true, numeric: index >= 3 && index <= 5 })
+  );
+
+  const dataRows: Row[] = data.map((row, index) => {
+    const background = index % 2 === 1 ? ETAT_ALT_BG : undefined;
+    return [
+      buildEtatCell(row.emplacements, { background, wrap: true }),
+      buildEtatCell(row.code_article, { background }),
+      buildEtatCell(row.designation, { background, wrap: true }),
+      buildEtatCell(row.stock_theorique, { numeric: true, background }),
+      buildEtatCell(row.quantite_comptee, { numeric: true, background }),
+      buildEtatCell(row.ecart, { numeric: true, background }),
+      buildEtatCell(row.date, { background }),
+    ];
+  });
+
+  const totalQty = roundQty(data.reduce((sum, row) => sum + row.quantite_comptee, 0));
+  const totalStock = roundQty(data.reduce((sum, row) => sum + row.stock_theorique, 0));
+  const lastScanAt = rows.reduce<string | null>(
+    (latest, row) => maxIsoDate(latest, row.last_scan_at),
+    null
+  );
+  const lastDate = formatDateFr(lastScanAt);
+
+  const totalRow: Row = [
+    buildEtatCell('TOTAL', { bold: true, background: ETAT_TOTAL_BG }),
+    buildEtatCell('', { background: ETAT_TOTAL_BG }),
+    buildEtatCell(`${data.length.toLocaleString('fr-FR')} article(s)`, {
+      bold: true,
+      background: ETAT_TOTAL_BG,
+    }),
+    buildEtatCell(totalStock, { numeric: true, bold: true, background: ETAT_TOTAL_BG }),
+    buildEtatCell(totalQty, { numeric: true, bold: true, background: ETAT_TOTAL_BG }),
+    buildEtatCell(roundQty(totalQty - totalStock), {
+      numeric: true,
+      bold: true,
+      background: ETAT_TOTAL_BG,
+    }),
+    buildEtatCell(lastDate, { bold: true, background: ETAT_TOTAL_BG }),
   ];
-  return '\uFEFF' + lines.join('\r\n');
+
+  const rowsForSheet: Row[] = [titleRow, headerRow, ...dataRows];
+  if (data.length > 0) {
+    rowsForSheet.push(totalRow);
+  }
+
+  const columns = [
+    { width: computeColumnWidth([headers[0], ...data.map((r) => r.emplacements)], 20, 55) },
+    { width: computeColumnWidth([headers[1], ...data.map((r) => r.code_article)], 18, 36) },
+    { width: computeColumnWidth([headers[2], ...data.map((r) => r.designation)], 32, 75) },
+    { width: computeColumnWidth([headers[3]], 18, 22) },
+    { width: computeColumnWidth([headers[4]], 19, 24) },
+    { width: computeColumnWidth([headers[5], 'TOTAL'], 12, 16) },
+    { width: computeColumnWidth([headers[6], lastDate], 15, 18) },
+  ];
+
+  const blob = await writeXlsxFile(rowsForSheet, {
+    sheet: ETAT_INVENTAIRE_SHEET,
+    columns,
+    stickyRowsCount: 2,
+    showGridLines: false,
+  }).toBlob();
+
+  triggerBlobDownload(filename, blob);
 }
 
 /**

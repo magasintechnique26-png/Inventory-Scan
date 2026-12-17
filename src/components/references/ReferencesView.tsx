@@ -27,6 +27,10 @@ import {
 } from 'lucide-react';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import {
+  createViewFieldSetter,
+  useSessionViewState,
+} from '../../hooks/useSessionViewState';
+import {
   buildBarcodesCsv,
   downloadBarcodesXlsx,
   downloadTextFile,
@@ -64,6 +68,7 @@ import { InlineLocationEditor } from '../common/InlineLocationEditor';
 import { PaginationBar } from '../common/PaginationBar';
 import { AdvancedSortModal } from '../modals/AdvancedSortModal';
 import { PdfExportModal, PdfExportMode } from '../modals/PdfExportModal';
+import { ArticleBarcodesPanel } from './ArticleBarcodesPanel';
 import { IndexedReferenceOption, ManualBarcodeForm } from './ManualBarcodeForm';
 import { NewReferenceForm } from './NewReferenceForm';
 
@@ -71,6 +76,8 @@ import { NewReferenceForm } from './NewReferenceForm';
  * Propriétés du composant {@link ReferencesView}.
  */
 export interface ReferencesViewProps {
+  /** Vue affichée : liste complète des codes-barres ou base des références articles. */
+  viewMode: SubTab;
   /** Liste des références articles enregistrées. */
   references: StockReference[];
   /** Liste complète des codes-barres enregistrés. */
@@ -153,6 +160,31 @@ const EMPTY_REFERENCE_FILTERS: ReferenceColumnFilters = {
   barcodeCount: '',
 };
 
+/** État persistant de recherche, filtres, tri et pagination par vue. */
+interface ReferencesViewState {
+  searchInput: string;
+  locationFilter: string;
+  showColumnFilters: boolean;
+  barcodeColFilters: BarcodeColumnFilters;
+  refColFilters: ReferenceColumnFilters;
+  barcodeSort: SortCriterion<BarcodeSortKey>[];
+  refSort: SortCriterion<ReferenceSortKey>[];
+  currentPage: number;
+  pageSize: number;
+}
+
+const DEFAULT_REFERENCES_VIEW_STATE: ReferencesViewState = {
+  searchInput: '',
+  locationFilter: 'ALL',
+  showColumnFilters: true,
+  barcodeColFilters: EMPTY_BARCODE_FILTERS,
+  refColFilters: EMPTY_REFERENCE_FILTERS,
+  barcodeSort: [],
+  refSort: [],
+  currentPage: 1,
+  pageSize: 50,
+};
+
 const BARCODE_SORT_SPECS: Record<BarcodeSortKey, SortColumnSpec<IndexedBarcodeRow, BarcodeSortKey>> = {
   barcode: { key: 'barcode', label: 'Code-Barre', kind: 'text', get: (r) => r.barcode.barcode },
   code_article: { key: 'code_article', label: 'Référence', kind: 'text', get: (r) => r.code_article },
@@ -226,6 +258,46 @@ const REFERENCE_SORT_OPTIONS = (Object.keys(REFERENCE_SORT_SPECS) as ReferenceSo
   })
 );
 
+const BARCODE_SORT_KEYS = Object.keys(BARCODE_SORT_SPECS) as BarcodeSortKey[];
+const REFERENCE_SORT_KEYS = Object.keys(REFERENCE_SORT_SPECS) as ReferenceSortKey[];
+
+function sanitizeSortCriteria<K extends string>(
+  criteria: unknown,
+  allowedKeys: readonly K[]
+): SortCriterion<K>[] {
+  if (!Array.isArray(criteria)) return [];
+  const allowed = new Set<string>(allowedKeys);
+  const result: SortCriterion<K>[] = [];
+  for (const entry of criteria) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const candidate = entry as { column?: unknown; direction?: unknown };
+    if (
+      typeof candidate.column === 'string' &&
+      allowed.has(candidate.column) &&
+      (candidate.direction === 'asc' || candidate.direction === 'desc')
+    ) {
+      result.push({ column: candidate.column as K, direction: candidate.direction });
+    }
+  }
+  return result.slice(0, 3);
+}
+
+function sanitizeReferencesViewState(state: ReferencesViewState): ReferencesViewState {
+  return {
+    ...state,
+    currentPage:
+      Number.isFinite(state.currentPage) && state.currentPage >= 1
+        ? Math.floor(state.currentPage)
+        : 1,
+    pageSize:
+      Number.isFinite(state.pageSize) && state.pageSize > 0
+        ? Math.floor(state.pageSize)
+        : 50,
+    barcodeSort: sanitizeSortCriteria(state.barcodeSort, BARCODE_SORT_KEYS),
+    refSort: sanitizeSortCriteria(state.refSort, REFERENCE_SORT_KEYS),
+  };
+}
+
 /**
  * Orchestre les deux onglets du référentiel (« Liste des codes-barres » et « Références articles »),
  * les exports CSV/XLSX filtrés, le chargement de jeux de test et la création/édition directe.
@@ -234,6 +306,7 @@ const REFERENCE_SORT_OPTIONS = (Object.keys(REFERENCE_SORT_SPECS) as ReferenceSo
  * @returns La vue complète Articles & Multi-Codes-Barres.
  */
 export const ReferencesView: React.FC<ReferencesViewProps> = ({
+  viewMode,
   references,
   barcodes,
   distinctLocations,
@@ -241,10 +314,33 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
   isSidebarOpen,
   onDataChanged,
 }) => {
-  const [activeTab, setActiveTab] = useState<SubTab>('barcodes');
-  const [searchInput, setSearchInput] = useState('');
+  const activeTab: SubTab = viewMode;
+  const [viewState, setViewState] = useSessionViewState<ReferencesViewState>(
+    `references_view:${viewMode}`,
+    DEFAULT_REFERENCES_VIEW_STATE,
+    sanitizeReferencesViewState
+  );
+  const {
+    searchInput,
+    locationFilter,
+    showColumnFilters,
+    barcodeColFilters,
+    refColFilters,
+    barcodeSort,
+    refSort,
+    currentPage,
+    pageSize,
+  } = viewState;
+  const setSearchInput = createViewFieldSetter(setViewState, 'searchInput');
+  const setLocationFilter = createViewFieldSetter(setViewState, 'locationFilter');
+  const setShowColumnFilters = createViewFieldSetter(setViewState, 'showColumnFilters');
+  const setBarcodeColFilters = createViewFieldSetter(setViewState, 'barcodeColFilters');
+  const setRefColFilters = createViewFieldSetter(setViewState, 'refColFilters');
+  const setBarcodeSort = createViewFieldSetter(setViewState, 'barcodeSort');
+  const setRefSort = createViewFieldSetter(setViewState, 'refSort');
+  const setCurrentPage = createViewFieldSetter(setViewState, 'currentPage');
+  const setPageSize = createViewFieldSetter(setViewState, 'pageSize');
   const debouncedSearch = useDebouncedValue(searchInput, 150);
-  const [locationFilter, setLocationFilter] = useState('ALL');
   const [locationSearchText, setLocationSearchText] = useState('');
   const [isLocationDropdownOpen, setIsLocationDropdownOpen] = useState(false);
   const locationDropdownRef = useRef<HTMLDivElement>(null);
@@ -276,9 +372,8 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
     return distinctLocations.filter((loc) => loc.toLowerCase().includes(q));
   }, [distinctLocations, locationSearchText]);
 
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(50);
   const [showNewRefForm, setShowNewRefForm] = useState(false);
+  const [barcodeEditorRef, setBarcodeEditorRef] = useState<StockReference | null>(null);
 
   // État contrôlé du formulaire d'ajout manuel de code-barres
   const manualBarcodeInputRef = useRef<HTMLInputElement>(null);
@@ -301,13 +396,6 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
   const [editingLocationDraft, setEditingLocationDraft] = useState('');
 
   // Tri avancé multi-colonnes, filtres rapides par colonne, copie double-clic & exports PDF
-  const [showColumnFilters, setShowColumnFilters] = useState(true);
-  const [barcodeColFilters, setBarcodeColFilters] =
-    useState<BarcodeColumnFilters>(EMPTY_BARCODE_FILTERS);
-  const [refColFilters, setRefColFilters] =
-    useState<ReferenceColumnFilters>(EMPTY_REFERENCE_FILTERS);
-  const [barcodeSort, setBarcodeSort] = useState<SortCriterion<BarcodeSortKey>[]>([]);
-  const [refSort, setRefSort] = useState<SortCriterion<ReferenceSortKey>[]>([]);
   const [isAdvancedSortOpen, setIsAdvancedSortOpen] = useState(false);
   const [pdfModalMode, setPdfModalMode] = useState<PdfExportMode | null>(null);
   const [toastNotice, setToastNotice] = useState<ToastNotice | null>(null);
@@ -332,7 +420,12 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
     };
   }, []);
 
+  const skipInitialPageResetRef = useRef(true);
   useEffect(() => {
+    if (skipInitialPageResetRef.current) {
+      skipInitialPageResetRef.current = false;
+      return;
+    }
     setCurrentPage(1);
   }, [
     debouncedSearch,
@@ -525,17 +618,6 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
       setManualRefQuery(first?.code_article ?? '');
     }
   }, [references, manualSelectedRefId, refByIdMap]);
-
-  const handlePrepareAddForRef = (ref: StockReference) => {
-    setActiveTab('barcodes');
-    setManualSelectedRefId(ref.id);
-    setManualRefQuery(ref.code_article);
-    setShowRefSuggestions(false);
-    setManualBarcodeMsg(null);
-    window.requestAnimationFrame(() => {
-      manualBarcodeInputRef.current?.focus();
-    });
-  };
 
   const handleLoadStressDataset = () => {
     const res = inventoryRepo.loadStressTestData(5400);
@@ -977,48 +1059,36 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowNewRefForm((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-primary-fg bg-primary hover:bg-primary-hover rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Nouvel Article</span>
-            </button>
+            {activeTab === 'references' && (
+              <button
+                type="button"
+                onClick={() => setShowNewRefForm((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-primary-fg bg-primary hover:bg-primary-hover rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Nouvel Article</span>
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Sélecteur d'onglets & Jeu de charge 5 400 lignes */}
+        {/* Identification de la vue et jeu de charge 5 400 lignes */}
         <div className="pt-3 border-t border-border-hairline/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div className="flex items-center gap-1 p-1 bg-surface-subtle border border-border-hairline rounded-md w-fit">
-            <button
-              type="button"
-              onClick={() => setActiveTab('barcodes')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'barcodes'
-                  ? 'bg-surface text-ink shadow-xs border border-border-hairline/70'
-                  : 'text-ink-muted hover:text-ink'
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 bg-surface-subtle border border-border-hairline rounded-md w-fit text-xs font-medium text-ink">
+            <span>
+              {activeTab === 'barcodes'
+                ? 'Liste des codes-barres'
+                : 'Références articles'}
+            </span>
+            <span
+              className={`font-mono tabular-nums ${
+                activeTab === 'barcodes' ? 'text-primary' : 'text-secondary'
               }`}
             >
-              Liste des codes-barres{' '}
-              <span className="font-mono tabular-nums text-primary ml-1">
-                ({barcodes.length.toLocaleString('fr-FR')})
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('references')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'references'
-                  ? 'bg-surface text-ink shadow-xs border border-border-hairline/70'
-                  : 'text-ink-muted hover:text-ink'
-              }`}
-            >
-              Références articles{' '}
-              <span className="font-mono tabular-nums text-secondary ml-1">
-                ({references.length.toLocaleString('fr-FR')})
-              </span>
-            </button>
+              ({activeTab === 'barcodes'
+                ? barcodes.length.toLocaleString('fr-FR')
+                : references.length.toLocaleString('fr-FR')})
+            </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -1484,7 +1554,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                                 {row.reference && (
                                   <button
                                     type="button"
-                                    onClick={() => handlePrepareAddForRef(row.reference!)}
+                                    onClick={() => setBarcodeEditorRef(row.reference!)}
                                     title={`Ajouter un autre code-barre pour ${row.code_article}`}
                                     aria-label={`Ajouter un autre code-barre pour ${row.code_article}`}
                                     className="p-1.5 rounded text-secondary hover:bg-secondary/10 transition-colors cursor-pointer"
@@ -1852,11 +1922,13 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                             <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => handlePrepareAddForRef(row.reference)}
+                                onClick={() => setBarcodeEditorRef(row.reference)}
+                                title={`Gérer les codes-barres de ${row.reference.code_article}`}
+                                aria-label={`Gérer les codes-barres de ${row.reference.code_article}`}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-secondary hover:bg-secondary/10 rounded transition-colors cursor-pointer whitespace-nowrap"
                               >
                                 <Plus className="w-3.5 h-3.5" />
-                                <span>Code-barre</span>
+                                <span>Code-barres ({row.barcodeCount})</span>
                               </button>
                               <button
                                 type="button"
@@ -1922,6 +1994,15 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
           rows={activePdfRows}
           onConfirm={(settings) => handleConfirmPdfExport(settings)}
           onClose={() => setPdfModalMode(null)}
+        />
+      )}
+
+      {barcodeEditorRef && (
+        <ArticleBarcodesPanel
+          reference={barcodeEditorRef}
+          barcodes={barcodes}
+          onDataChanged={onDataChanged}
+          onClose={() => setBarcodeEditorRef(null)}
         />
       )}
 

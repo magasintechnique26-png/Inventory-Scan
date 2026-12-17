@@ -14,8 +14,10 @@ import {
   Database,
   HardDrive,
   LayoutDashboard,
+  List,
   PanelLeftClose,
   PanelLeftOpen,
+  Plus,
   RefreshCw,
   Settings,
 } from 'lucide-react';
@@ -43,6 +45,42 @@ import { AppView } from './types/inventory';
 
 const DOCS_PATH = '/recommandation-modele-gemini';
 
+/** Clé `sessionStorage` de la vue active : propre à chaque fenêtre Electron. */
+const ACTIVE_VIEW_STORAGE_KEY = 'inv_session_active_view_v1';
+
+/** Lit l'identifiant de session fourni par Electron dans l'URL (`?session=...`). */
+function readSessionId(): string {
+  if (typeof window === 'undefined') {
+    return 'session-default';
+  }
+  try {
+    const fromUrl = new URLSearchParams(window.location.search).get('session');
+    if (fromUrl && /^[A-Za-z0-9_-]{1,64}$/.test(fromUrl)) {
+      return fromUrl;
+    }
+  } catch {
+    // URL illisible : repli sur un identifiant stable
+  }
+  return 'session-default';
+}
+
+function isAppView(value: string | null): value is AppView {
+  return (
+    value === 'dashboard' ||
+    value === 'scanner' ||
+    value === 'references' ||
+    value === 'barcodes' ||
+    value === 'report' ||
+    value === 'database' ||
+    value === 'settings'
+  );
+}
+
+const SESSION_ID = readSessionId();
+const SESSION_LABEL = SESSION_ID.startsWith('session-')
+  ? SESSION_ID.slice('session-'.length)
+  : SESSION_ID.slice(0, 8);
+
 function isDocumentationPath(pathname: string): boolean {
   const normalized = pathname.replace(/\/+$/, '');
   return normalized === DOCS_PATH;
@@ -52,7 +90,18 @@ function isDocumentationPath(pathname: string): boolean {
  * Point d'entrée UI principal de l'application.
  */
 export default function App() {
-  const [activeView, setActiveView] = useState<AppView>('dashboard');
+  const [activeView, setActiveView] = useState<AppView>(() => {
+    if (typeof window === 'undefined') {
+      return 'dashboard';
+    }
+    try {
+      const saved = window.sessionStorage.getItem(ACTIVE_VIEW_STORAGE_KEY);
+      return isAppView(saved) ? saved : 'dashboard';
+    } catch {
+      return 'dashboard';
+    }
+  });
+  const [isOpeningSession, setIsOpeningSession] = useState(false);
   const [isDocsRoute, setIsDocsRoute] = useState<boolean>(() =>
     typeof window !== 'undefined' ? isDocumentationPath(window.location.pathname) : false
   );
@@ -95,6 +144,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    try {
+      window.sessionStorage.setItem(ACTIVE_VIEW_STORAGE_KEY, activeView);
+    } catch {
+      // Ignore les erreurs de stockage de session
+    }
+  }, [activeView]);
+
+  useEffect(() => {
     const unsubscribe = window.electronApp?.onSavingBeforeQuit?.(() => {
       setIsSavingBeforeQuit(true);
     });
@@ -120,6 +177,58 @@ export default function App() {
     },
     []
   );
+
+  const handleNewSessionWindow = useCallback(async () => {
+    if (isOpeningSession) return;
+    setIsOpeningSession(true);
+    try {
+      if (window.electronApp?.isDesktop) {
+        const opened = await window.electronApp.openNewWindow?.();
+        if (opened) {
+          showToast({
+            kind: 'info',
+            title: 'Nouvelle session ouverte',
+            detail: 'Fenêtre indépendante connectée à la même base SQLite partagée.',
+          });
+          return;
+        }
+        showToast({
+          kind: 'warn',
+          title: 'Ouverture impossible',
+          detail: 'Le gestionnaire de fenêtres Electron n’est pas disponible.',
+        });
+        return;
+      }
+
+      const url = new URL(window.location.href);
+      url.searchParams.set('session', `session-${Date.now().toString(36)}`);
+      window.open(url.toString(), '_blank', 'noopener,noreferrer');
+      showToast({
+        kind: 'info',
+        title: 'Nouvelle session ouverte',
+        detail: 'Nouvel onglet indépendant partageant la même base SQLite.',
+      });
+    } finally {
+      setIsOpeningSession(false);
+    }
+  }, [isOpeningSession, showToast]);
+
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      const isNewWindow =
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 'n';
+      if (!isNewWindow) {
+        return;
+      }
+      event.preventDefault();
+      void handleNewSessionWindow();
+    };
+    window.addEventListener('keydown', handleShortcut);
+    return () => window.removeEventListener('keydown', handleShortcut);
+  }, [handleNewSessionWindow]);
 
   const handleCopyDbPath = useCallback(async () => {
     const targetPath = backendStatus.dbPath;
@@ -168,10 +277,15 @@ export default function App() {
     setActiveView('report');
   };
 
+  const handleReportFilterSyncHandled = useCallback(() => {
+    setReportFilterSync((prev) => (prev.key > 0 ? { filter: 'all', key: 0 } : prev));
+  }, []);
+
   const navItems: NavItem[] = [
     { id: 'dashboard', label: 'Tableau de bord', icon: LayoutDashboard, section: 'operations' },
     { id: 'scanner', label: 'Saisie Douchette', icon: Barcode, section: 'operations' },
-    { id: 'references', label: 'Articles & Codes-Barres', icon: Boxes, section: 'operations' },
+    { id: 'references', label: 'Références articles', icon: Boxes, section: 'operations' },
+    { id: 'barcodes', label: 'Liste des codes-barres', icon: List, section: 'operations' },
     { id: 'report', label: 'Écarts & Export', icon: BarChart3, section: 'operations' },
     { id: 'database', label: 'Base de données', icon: Database, section: 'administration' },
     { id: 'settings', label: 'Configuration', icon: Settings, section: 'administration' },
@@ -183,7 +297,9 @@ export default function App() {
       : activeView === 'scanner'
       ? 'Saisie Douchette'
       : activeView === 'references'
-      ? 'Articles & Multi-Codes-Barres'
+      ? 'Références articles'
+      : activeView === 'barcodes'
+      ? 'Liste des codes-barres'
       : activeView === 'report'
       ? 'Écarts & Export'
       : activeView === 'database'
@@ -248,6 +364,12 @@ export default function App() {
                 /
               </span>
               <span className="font-semibold text-ink truncate">{viewTitle}</span>
+              <span
+                title={`Session ${SESSION_ID} — navigation et emplacement actif isolés`}
+                className="hidden xl:inline-flex items-center px-2 py-0.5 rounded-full border border-border-hairline bg-surface-subtle text-[10px] font-mono font-semibold text-ink-muted whitespace-nowrap shrink-0"
+              >
+                Session {SESSION_LABEL}
+              </span>
             </div>
           </div>
 
@@ -279,6 +401,17 @@ export default function App() {
           )}
 
           <div className="flex items-center gap-2.5 shrink-0 min-w-0">
+            <button
+              type="button"
+              onClick={() => void handleNewSessionWindow()}
+              disabled={isOpeningSession}
+              title="Ouvrir une nouvelle fenêtre indépendante partageant la même base SQLite (Ctrl+N)"
+              aria-label="Ouvrir une nouvelle fenêtre indépendante"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border-hairline bg-surface text-ink hover:bg-surface-subtle hover:border-primary/50 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+            >
+              <Plus className="w-3.5 h-3.5 text-primary shrink-0" />
+              <span className="hidden lg:inline">Nouvelle fenêtre</span>
+            </button>
             {backendStatus.dbPath && (
               <div
                 aria-label="Chemin actif de la base SQLite"
@@ -384,6 +517,19 @@ export default function App() {
 
           {activeView === 'references' && (
             <ReferencesView
+              viewMode="references"
+              references={references}
+              barcodes={barcodes}
+              distinctLocations={distinctLocations}
+              importRevision={importRevision}
+              isSidebarOpen={isSidebarOpen}
+              onDataChanged={refreshData}
+            />
+          )}
+
+          {activeView === 'barcodes' && (
+            <ReferencesView
+              viewMode="barcodes"
               references={references}
               barcodes={barcodes}
               distinctLocations={distinctLocations}
@@ -400,6 +546,7 @@ export default function App() {
               isSidebarOpen={isSidebarOpen}
               initialFilter={reportFilterSync.filter}
               filterSyncKey={reportFilterSync.key}
+              onFilterSyncHandled={handleReportFilterSyncHandled}
               onDataChanged={refreshData}
             />
           )}

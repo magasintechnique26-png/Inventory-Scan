@@ -17,6 +17,7 @@ import {
   FileSpreadsheet,
   FileText,
   Filter,
+  Mail,
   MapPin,
   RotateCcw,
   Search,
@@ -25,9 +26,14 @@ import {
 } from 'lucide-react';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import {
-  buildConsolidatedCsv,
+  createViewFieldSetter,
+  useSessionViewState,
+} from '../../hooks/useSessionViewState';
+import {
   buildEntriesCsv,
+  downloadEtatInventaireXlsx,
   downloadTextFile,
+  ETAT_INVENTAIRE_FILENAME,
 } from '../../services/exportService';
 import { inventoryRepo } from '../../services/inventoryRepository';
 import {
@@ -42,6 +48,7 @@ import {
   InventoryEntry,
 } from '../../types/inventory';
 import { roundQty } from '../../utils/codeUtils';
+import { computeStockVariance } from '../../utils/entryGrouping';
 import {
   buildSearchableFields,
   runHybridSearchScored,
@@ -59,6 +66,7 @@ import {
 import { CopyToast, ToastNotice } from '../common/CopyToast';
 import { PaginationBar } from '../common/PaginationBar';
 import { AdvancedSortModal } from '../modals/AdvancedSortModal';
+import { MailRecipientsModal } from '../modals/MailRecipientsModal';
 import {
   PdfExportModal,
   PdfExportMode,
@@ -84,6 +92,8 @@ export interface InventoryReportViewProps {
   initialFilter?: ReportFilter;
   /** Compteur d'impulsion permettant de réappliquer `initialFilter` à la demande. */
   filterSyncKey?: number;
+  /** Callback notifiant que le filtre imposé a été appliqué (pour ne pas le réappliquer au retour). */
+  onFilterSyncHandled?: () => void;
   /** Callback déclenché après réinitialisation ou chargement d'un jeu d'essai. */
   onDataChanged: () => void;
 }
@@ -99,12 +109,26 @@ interface IndexedConsolidatedRow {
  * la cohérence stricte entre le filtrage, les statistiques et le badge affiché.
  */
 function getReportRowStatus(row: ConsolidatedStockRow): ReportRowStatus {
-  if (row.quantite_comptee === 0) {
-    return row.reference.stock_theorique === 0 ? 'zero' : 'uncounted';
+  // Règles partagées avec le journal douchette et le repository :
+  // stock 0 + article compté => surplus « hors stock », jamais un faux manque.
+  const variance = computeStockVariance(
+    row.quantite_comptee,
+    row.reference.stock_theorique
+  );
+  switch (variance.status) {
+    case 'surplus':
+      return 'surplus';
+    case 'shortage':
+      return 'shortage';
+    case 'match':
+      return 'match';
+    case 'zero':
+      return 'zero';
+    case 'uncounted':
+      return 'uncounted';
+    case 'unknown':
+      return 'uncounted';
   }
-  if (row.ecart > 0) return 'surplus';
-  if (row.ecart < 0) return 'shortage';
-  return 'match';
 }
 
 function getReportStatusLabel(status: ReportRowStatus): string {
@@ -130,6 +154,26 @@ function getRowLocationDisplay(row: ConsolidatedStockRow): string {
 
 function getRowPrimaryLocation(row: ConsolidatedStockRow): string {
   return row.emplacements_scannes[0] || row.reference.emplacement_defaut || '';
+}
+
+/** Construit un lien `mailto:` avec destinataires, objet et message encodés. */
+function buildMailtoUrl(recipients: readonly string[], subject: string, body: string): string {
+  const to = recipients.map((recipient) => encodeURIComponent(recipient)).join(',');
+  return `mailto:${to}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+}
+
+/** Ouvre un brouillon e-mail via le pont Electron ou le client de messagerie du navigateur. */
+async function openMailDraft(url: string): Promise<void> {
+  if (window.electronApp?.openExternal) {
+    await window.electronApp.openExternal(url);
+    return;
+  }
+  const link = document.createElement('a');
+  link.href = url;
+  link.rel = 'noopener';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
 }
 
 type ReportSortKey =
@@ -163,6 +207,27 @@ const EMPTY_REPORT_FILTERS: ReportColumnFilters = {
   quantite_comptee: '',
   ecart: '',
   statut: '',
+};
+
+/** État persistant de recherche, filtres, tri et pagination de la vue Écarts. */
+interface ReportViewState {
+  filter: ReportFilter;
+  searchInput: string;
+  currentPage: number;
+  pageSize: number;
+  showColumnFilters: boolean;
+  colFilters: ReportColumnFilters;
+  sortCriteria: SortCriterion<ReportSortKey>[];
+}
+
+const DEFAULT_REPORT_VIEW_STATE: ReportViewState = {
+  filter: 'all',
+  searchInput: '',
+  currentPage: 1,
+  pageSize: 50,
+  showColumnFilters: true,
+  colFilters: EMPTY_REPORT_FILTERS,
+  sortCriteria: [],
 };
 
 const REPORT_SORT_SPECS: Record<ReportSortKey, SortColumnSpec<ConsolidatedStockRow, ReportSortKey>> = {
@@ -227,6 +292,51 @@ const REPORT_SORT_OPTIONS = (Object.keys(REPORT_SORT_SPECS) as ReportSortKey[]).
   label: REPORT_SORT_SPECS[k].label,
 }));
 
+const REPORT_FILTER_VALUES: readonly ReportFilter[] = [
+  'all',
+  'variance',
+  'match',
+  'uncounted',
+];
+const REPORT_SORT_KEYS = Object.keys(REPORT_SORT_SPECS) as ReportSortKey[];
+
+function sanitizeReportSortCriteria(criteria: unknown): SortCriterion<ReportSortKey>[] {
+  if (!Array.isArray(criteria)) return [];
+  const allowed = new Set<string>(REPORT_SORT_KEYS);
+  const result: SortCriterion<ReportSortKey>[] = [];
+  for (const entry of criteria) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const candidate = entry as { column?: unknown; direction?: unknown };
+    if (
+      typeof candidate.column === 'string' &&
+      allowed.has(candidate.column) &&
+      (candidate.direction === 'asc' || candidate.direction === 'desc')
+    ) {
+      result.push({
+        column: candidate.column as ReportSortKey,
+        direction: candidate.direction,
+      });
+    }
+  }
+  return result.slice(0, 3);
+}
+
+function sanitizeReportViewState(state: ReportViewState): ReportViewState {
+  return {
+    ...state,
+    filter: REPORT_FILTER_VALUES.includes(state.filter) ? state.filter : 'all',
+    currentPage:
+      Number.isFinite(state.currentPage) && state.currentPage >= 1
+        ? Math.floor(state.currentPage)
+        : 1,
+    pageSize:
+      Number.isFinite(state.pageSize) && state.pageSize > 0
+        ? Math.floor(state.pageSize)
+        : 50,
+    sortCriteria: sanitizeReportSortCriteria(state.sortCriteria),
+  };
+}
+
 /**
  * Affiche les indicateurs clés de l'inventaire, les filtres de rapprochement,
  * le tableau paginé des écarts et les actions d'export / maintenance.
@@ -240,22 +350,39 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
   isSidebarOpen,
   initialFilter,
   filterSyncKey,
+  onFilterSyncHandled,
   onDataChanged,
 }) => {
-  const [filter, setFilter] = useState<ReportFilter>(initialFilter ?? 'all');
-  const [searchInput, setSearchInput] = useState('');
+  const [viewState, setViewState] = useSessionViewState<ReportViewState>(
+    'report_view',
+    DEFAULT_REPORT_VIEW_STATE,
+    sanitizeReportViewState
+  );
+  const {
+    filter,
+    searchInput,
+    currentPage,
+    pageSize,
+    showColumnFilters,
+    colFilters,
+    sortCriteria,
+  } = viewState;
+  const setFilter = createViewFieldSetter(setViewState, 'filter');
+  const setSearchInput = createViewFieldSetter(setViewState, 'searchInput');
+  const setCurrentPage = createViewFieldSetter(setViewState, 'currentPage');
+  const setPageSize = createViewFieldSetter(setViewState, 'pageSize');
+  const setShowColumnFilters = createViewFieldSetter(setViewState, 'showColumnFilters');
+  const setColFilters = createViewFieldSetter(setViewState, 'colFilters');
+  const setSortCriteria = createViewFieldSetter(setViewState, 'sortCriteria');
   const debouncedSearch = useDebouncedValue(searchInput, 150);
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(50);
   const [confirmAction, setConfirmAction] = useState<'demo' | 'stress' | 'reset' | null>(null);
   const [storageError, setStorageError] = useState<string | null>(null);
 
   // Tableau enrichi : tri multi-colonnes, filtres rapides par colonne, copie & PDF
-  const [showColumnFilters, setShowColumnFilters] = useState(true);
-  const [colFilters, setColFilters] = useState<ReportColumnFilters>(EMPTY_REPORT_FILTERS);
-  const [sortCriteria, setSortCriteria] = useState<SortCriterion<ReportSortKey>[]>([]);
   const [isAdvancedSortOpen, setIsAdvancedSortOpen] = useState(false);
   const [pdfModalMode, setPdfModalMode] = useState<PdfExportMode | null>(null);
+  const [isMailModalOpen, setIsMailModalOpen] = useState(false);
+  const [isXlsxExporting, setIsXlsxExporting] = useState(false);
   const [toastNotice, setToastNotice] = useState<ToastNotice | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -281,10 +408,17 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
   useEffect(() => {
     if (initialFilter && filterSyncKey !== undefined && filterSyncKey > 0) {
       setFilter(initialFilter);
+      setCurrentPage(1);
+      onFilterSyncHandled?.();
     }
-  }, [initialFilter, filterSyncKey]);
+  }, [initialFilter, filterSyncKey, onFilterSyncHandled]);
 
+  const skipInitialPageResetRef = useRef(true);
   useEffect(() => {
+    if (skipInitialPageResetRef.current) {
+      skipInitialPageResetRef.current = false;
+      return;
+    }
     setCurrentPage(1);
   }, [debouncedSearch, filter, pageSize, colFilters, sortCriteria]);
 
@@ -492,11 +626,40 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
       .join(' → ');
   }, [sortCriteria]);
 
-  const handleExportConsolidated = () => {
-    const dateStamp = new Date().toISOString().slice(0, 10);
-    downloadTextFile(
-      `inventaire_ecarts_${dateStamp}.csv`,
-      buildConsolidatedCsv(consolidated)
+  const handleExportConsolidated = async () => {
+    setIsXlsxExporting(true);
+    try {
+      await downloadEtatInventaireXlsx(ETAT_INVENTAIRE_FILENAME, consolidated);
+      showToast({
+        kind: 'info',
+        title: 'Export Excel généré',
+        detail: `${ETAT_INVENTAIRE_FILENAME} · ${consolidated.length.toLocaleString('fr-FR')} ligne(s)`,
+      });
+    } catch (err) {
+      setStorageError(
+        err instanceof Error ? err.message : 'Erreur lors de la génération du fichier Excel.'
+      );
+    } finally {
+      setIsXlsxExporting(false);
+    }
+  };
+
+  const handleConfirmMailPreparation = async (
+    recipients: string[],
+    subject: string,
+    body: string
+  ) => {
+    await downloadEtatInventaireXlsx(ETAT_INVENTAIRE_FILENAME, consolidated);
+    const finalSubject = subject || `État d'inventaire — ${new Date().toLocaleDateString('fr-FR')}`;
+    await openMailDraft(buildMailtoUrl(recipients, finalSubject, body));
+    setIsMailModalOpen(false);
+    showToast(
+      {
+        kind: 'info',
+        title: 'Brouillon e-mail préparé',
+        detail: `${ETAT_INVENTAIRE_FILENAME} téléchargé · ${recipients.length} destinataire(s) · aucun envoi automatique`,
+      },
+      5500
     );
   };
 
@@ -586,13 +749,24 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
             >
               <button
                 type="button"
-                onClick={handleExportConsolidated}
-                disabled={consolidated.length === 0}
-                title={`Exporter les écarts consolidés au format CSV (${consolidated.length.toLocaleString('fr-FR')} ligne(s), UTF-8 BOM, séparateur ;)`}
-                aria-label={`Exporter les écarts consolidés au format CSV (${consolidated.length.toLocaleString('fr-FR')} ligne(s))`}
+                onClick={() => void handleExportConsolidated()}
+                disabled={consolidated.length === 0 || isXlsxExporting}
+                title={`Exporter l'état d'inventaire au format Excel (${ETAT_INVENTAIRE_FILENAME}, feuille Etat_invantaire, ${consolidated.length.toLocaleString('fr-FR')} ligne(s))`}
+                aria-label={`Exporter l'état d'inventaire au format Excel (${consolidated.length.toLocaleString('fr-FR')} ligne(s))`}
                 className="inline-flex h-8 w-8 items-center justify-center rounded text-primary hover:bg-primary/10 disabled:opacity-45 disabled:cursor-not-allowed transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
               >
                 <FileSpreadsheet className="w-4 h-4" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsMailModalOpen(true)}
+                disabled={consolidated.length === 0}
+                title={`Préparer l'envoi de l'état d'inventaire par e-mail (${consolidated.length.toLocaleString('fr-FR')} ligne(s), confirmation requise, aucun envoi automatique)`}
+                aria-label="Préparer l'envoi de l'état d'inventaire par e-mail"
+                className="inline-flex h-8 w-8 items-center justify-center rounded text-ink hover:bg-surface disabled:opacity-45 disabled:cursor-not-allowed transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+              >
+                <Mail className="w-4 h-4 text-primary" aria-hidden="true" />
               </button>
 
               <button
@@ -1187,6 +1361,14 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
           onClose={() => setPdfModalMode(null)}
         />
       )}
+
+      <MailRecipientsModal
+        isOpen={isMailModalOpen}
+        filename={ETAT_INVENTAIRE_FILENAME}
+        rowCount={consolidated.length}
+        onConfirm={handleConfirmMailPreparation}
+        onClose={() => setIsMailModalOpen(false)}
+      />
 
       <CopyToast notice={toastNotice} onDismiss={() => setToastNotice(null)} />
     </div>
