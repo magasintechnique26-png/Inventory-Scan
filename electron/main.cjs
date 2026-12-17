@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, dialog } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, shell } = require('electron');
 const { spawn, execFile } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -11,12 +11,39 @@ const HOST = '127.0.0.1';
 const HEALTH_POLL_INTERVAL_MS = 200;
 const HEALTH_TIMEOUT_MS = 20000;
 const SHUTDOWN_TIMEOUT_MS = 4000;
+const RUNTIME_FILE_NAME = 'backend-runtime.json';
+const CLIENTS_DIR_NAME = 'clients';
+const CLIENT_HEARTBEAT_MS = 5000;
+const CLIENT_STALE_MS = 15000;
+const WINDOW_OPEN_DEBOUNCE_MS = 500;
+const LAST_WINDOW_QUIT_DELAY_MS = 150;
 
-let mainWindow = null;
 let backendProcess = null;
 let backendPort = null;
+let ownsBackend = false;
 let isQuitting = false;
+let isQuitRequested = false;
 let shutdownPromise = null;
+let clientHeartbeatTimer = null;
+let sessionCounter = 0;
+let lastWindowOpenAt = 0;
+
+/** Fenêtres ouvertes, chacune représentant une session de navigation indépendante. */
+const windows = new Set();
+
+ipcMain.handle('app:open-external', async (_event, url) => {
+  if (typeof url !== 'string' || !/^mailto:/i.test(url)) {
+    return false;
+  }
+  try {
+    await shell.openExternal(url);
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle('app:new-window', () => openSessionWindow());
 
 function getAppRoot() {
   return app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '..');
@@ -128,7 +155,8 @@ function resolveBackendLaunch(appRoot, exeDir) {
   };
 }
 
-function checkHealth(port) {
+/** Interroge `/api/health` et retourne la charge utile JSON, ou `null` si indisponible. */
+function checkBackendHealth(port) {
   return new Promise((resolve) => {
     const req = http.get(
       {
@@ -138,17 +166,225 @@ function checkHealth(port) {
         timeout: 1000,
       },
       (res) => {
-        res.resume();
-        resolve(res.statusCode === 200);
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          body += chunk;
+          if (body.length > 65536) {
+            body = body.slice(0, 65536);
+          }
+        });
+        res.on('end', () => {
+          if (res.statusCode !== 200) {
+            resolve(null);
+            return;
+          }
+          try {
+            const parsed = JSON.parse(body);
+            resolve(parsed && typeof parsed === 'object' ? parsed : null);
+          } catch {
+            resolve(null);
+          }
+        });
       }
     );
 
-    req.on('error', () => resolve(false));
+    req.on('error', () => resolve(null));
     req.on('timeout', () => {
       req.destroy();
-      resolve(false);
+      resolve(null);
     });
   });
+}
+
+async function checkHealth(port) {
+  const health = await checkBackendHealth(port);
+  return Boolean(health && health.status === 'ok');
+}
+
+function getRuntimeInfoPath() {
+  return path.join(getDataDir(), RUNTIME_FILE_NAME);
+}
+
+/** Lit le descripteur du backend partagé éventuellement déjà démarré pour ce dossier `data/`. */
+function readRuntimeInfo() {
+  try {
+    const raw = fs.readFileSync(getRuntimeInfoPath(), 'utf8');
+    const parsed = JSON.parse(raw);
+    const port = Number(parsed && parsed.port);
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+      return null;
+    }
+    const pid = Number(parsed && parsed.pid);
+    const ownerPid = Number(parsed && parsed.ownerPid);
+    return {
+      port,
+      pid: Number.isInteger(pid) && pid > 0 ? pid : null,
+      ownerPid: Number.isInteger(ownerPid) && ownerPid > 0 ? ownerPid : null,
+      startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : null,
+      dbPath: typeof parsed.dbPath === 'string' ? parsed.dbPath : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Publie le port du backend afin que les fenêtres ou une prochaine instance le réutilisent. */
+function writeRuntimeInfo(port) {
+  try {
+    const dataDir = getDataDir();
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(
+      getRuntimeInfoPath(),
+      JSON.stringify({
+        port,
+        pid: process.pid,
+        ownerPid: process.pid,
+        startedAt: new Date().toISOString(),
+        dbPath: path.join(dataDir, 'inventory.db'),
+      }),
+      'utf8'
+    );
+  } catch (err) {
+    console.error('[backend:runtime] écriture impossible', err);
+  }
+}
+
+function removeRuntimeInfoFile() {
+  try {
+    fs.unlinkSync(getRuntimeInfoPath());
+  } catch {
+    // Fichier déjà absent
+  }
+}
+
+function clearRuntimeInfoIfOwned() {
+  const info = readRuntimeInfo();
+  if (!info || info.ownerPid === process.pid || info.pid === process.pid) {
+    removeRuntimeInfoFile();
+  }
+}
+
+/** Vérifie que le backend découvert utilise bien `data/inventory.db` du même dossier portable. */
+function isBackendCompatible(health, dataDir) {
+  if (!health || health.status !== 'ok' || typeof health.db_path !== 'string') {
+    return false;
+  }
+  const expected = path.resolve(dataDir, 'inventory.db');
+  const actual = path.resolve(health.db_path);
+  if (process.platform === 'win32') {
+    return actual.toLowerCase() === expected.toLowerCase();
+  }
+  return actual === expected;
+}
+
+function getClientsDir() {
+  return path.join(getDataDir(), CLIENTS_DIR_NAME);
+}
+
+function getClientPresencePath() {
+  return path.join(getClientsDir(), `${process.pid}.json`);
+}
+
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === 'EPERM');
+  }
+}
+
+/** Dépose un battement de cœur pour signaler que cette instance utilise encore le backend. */
+function writeClientPresence() {
+  try {
+    fs.mkdirSync(getClientsDir(), { recursive: true });
+    fs.writeFileSync(
+      getClientPresencePath(),
+      JSON.stringify({ pid: process.pid, updatedAt: Date.now(), port: backendPort }),
+      'utf8'
+    );
+  } catch {
+    // Le verrou de présence est facultatif : ne jamais bloquer le démarrage.
+  }
+}
+
+function removeClientPresence() {
+  try {
+    fs.unlinkSync(getClientPresencePath());
+  } catch {
+    // Fichier déjà absent
+  }
+}
+
+function cleanupStaleClientPresence() {
+  try {
+    for (const name of fs.readdirSync(getClientsDir())) {
+      if (!name.endsWith('.json') || name === `${process.pid}.json`) {
+        continue;
+      }
+      const filePath = path.join(getClientsDir(), name);
+      let stale = true;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        const pid = Number(parsed && parsed.pid);
+        const updatedAt = Number(parsed && parsed.updatedAt);
+        stale =
+          !Number.isInteger(pid) ||
+          pid <= 0 ||
+          !Number.isFinite(updatedAt) ||
+          Date.now() - updatedAt > CLIENT_STALE_MS ||
+          !isProcessAlive(pid);
+      } catch {
+        stale = true;
+      }
+      if (stale) {
+        try {
+          fs.unlinkSync(filePath);
+        } catch {
+          // Ignore
+        }
+      }
+    }
+  } catch {
+    // Dossier absent : aucune autre instance connue.
+  }
+}
+
+/** Indique si une autre instance Electron utilise encore le backend partagé. */
+function hasOtherLiveClients() {
+  cleanupStaleClientPresence();
+  try {
+    return fs
+      .readdirSync(getClientsDir())
+      .some((name) => name.endsWith('.json') && name !== `${process.pid}.json`);
+  } catch {
+    return false;
+  }
+}
+
+function startClientHeartbeat() {
+  writeClientPresence();
+  if (clientHeartbeatTimer) {
+    clearInterval(clientHeartbeatTimer);
+  }
+  clientHeartbeatTimer = setInterval(() => {
+    writeClientPresence();
+    cleanupStaleClientPresence();
+  }, CLIENT_HEARTBEAT_MS);
+  if (typeof clientHeartbeatTimer.unref === 'function') {
+    clientHeartbeatTimer.unref();
+  }
+}
+
+function stopClientHeartbeat() {
+  if (clientHeartbeatTimer) {
+    clearInterval(clientHeartbeatTimer);
+    clientHeartbeatTimer = null;
+  }
 }
 
 async function waitForBackendReady(port, child) {
@@ -221,6 +457,11 @@ async function startBackend() {
   child.on('exit', (code, signal) => {
     if (backendProcess === child) {
       backendProcess = null;
+      backendPort = null;
+      if (ownsBackend) {
+        ownsBackend = false;
+        clearRuntimeInfoIfOwned();
+      }
     }
     if (!isQuitting && code !== 0) {
       console.error(`[backend:exit] code=${code} signal=${signal}\n${stderrTail}`);
@@ -239,6 +480,32 @@ async function startBackend() {
     throw new Error(`${err.message}${details}`);
   }
 
+  return port;
+}
+
+/**
+ * Réutilise un backend déjà vivant sur `data/inventory.db` (instance précédente ou autre
+ * lancement) ; sinon en démarre un seul et publie son port pour les fenêtres suivantes.
+ */
+async function ensureBackend() {
+  const dataDir = getDataDir();
+  const runtime = readRuntimeInfo();
+
+  if (runtime) {
+    const health = await checkBackendHealth(runtime.port);
+    if (isBackendCompatible(health, dataDir)) {
+      backendPort = runtime.port;
+      ownsBackend = runtime.ownerPid === process.pid;
+      console.log(`[backend] instance partagée réutilisée sur ${HOST}:${runtime.port}`);
+      return backendPort;
+    }
+    removeRuntimeInfoFile();
+  }
+
+  const port = await startBackend();
+  backendPort = port;
+  ownsBackend = true;
+  writeRuntimeInfo(port);
   return port;
 }
 
@@ -344,13 +611,78 @@ function stopBackend() {
   return shutdownPromise;
 }
 
-function createMainWindow(port) {
+/**
+ * Arrête le backend uniquement si aucune autre fenêtre/instance ne l'utilise.
+ * Le dernier client déclenche `POST /api/shutdown`, qui exécute le checkpoint WAL.
+ */
+async function shutdownBackendForQuit() {
+  const runtime = readRuntimeInfo();
+  const port = backendPort || (runtime ? runtime.port : null);
+  if (!port) {
+    return;
+  }
+
+  if (hasOtherLiveClients()) {
+    console.log('[backend] autre fenêtre ou instance active : arrêt du backend différé.');
+    return;
+  }
+
+  if (backendProcess && backendProcess.exitCode === null) {
+    await stopBackend();
+    removeRuntimeInfoFile();
+    return;
+  }
+
+  await requestGracefulBackendShutdown(port);
+  removeRuntimeInfoFile();
+}
+
+function buildWindowUrl(port, sessionId) {
+  const base = process.env.ELECTRON_START_URL || `http://${HOST}:${port}/`;
+  try {
+    const url = new URL(base);
+    url.searchParams.set('session', sessionId);
+    return url.toString();
+  } catch {
+    return base;
+  }
+}
+
+function notifySavingBeforeQuit() {
+  for (const win of windows) {
+    if (!win.isDestroyed()) {
+      try {
+        win.webContents.send('app:saving-before-quit');
+      } catch {
+        // Ignore IPC notification errors
+      }
+    }
+  }
+}
+
+function getLastWindow() {
+  const list = Array.from(windows);
+  return list.length > 0 ? list[list.length - 1] : null;
+}
+
+function focusLastWindow() {
+  const win = BrowserWindow.getFocusedWindow() || getLastWindow();
+  if (!win || win.isDestroyed()) {
+    return;
+  }
+  if (win.isMinimized()) {
+    win.restore();
+  }
+  win.focus();
+}
+
+function createMainWindow(port, sessionId, sessionNumber) {
   const win = new BrowserWindow({
     width: 1280,
     height: 840,
     minWidth: 960,
     minHeight: 640,
-    title: 'Inventory-Scan — Inventaire Douchette',
+    title: `Inventory-Scan — Session ${sessionNumber}`,
     show: false,
     autoHideMenuBar: true,
     webPreferences: {
@@ -366,41 +698,81 @@ function createMainWindow(port) {
   });
 
   win.on('close', (event) => {
-    if (isQuitting) {
+    if (isQuitting || isQuitRequested) {
       return;
     }
-    if (backendProcess && backendProcess.exitCode === null) {
-      event.preventDefault();
-      isQuitting = true;
-      try {
-        if (!win.isDestroyed()) {
-          win.webContents.send('app:saving-before-quit');
-        }
-      } catch {
-        // Ignore IPC notification errors
-      }
-      setTimeout(() => {
-        stopBackend().finally(() => {
-          if (!win.isDestroyed()) {
-            win.destroy();
-          }
-          app.quit();
-        });
-      }, 120);
+    const isLastWindow = windows.size <= 1;
+    if (!isLastWindow) {
+      return;
     }
+    if (!backendProcess && !backendPort) {
+      return;
+    }
+    // Dernière fenêtre : laisser afficher l'indicateur de sauvegarde avant l'arrêt WAL.
+    isQuitRequested = true;
+    event.preventDefault();
+    try {
+      win.webContents.send('app:saving-before-quit');
+    } catch {
+      // Ignore IPC notification errors
+    }
+    setTimeout(() => {
+      app.quit();
+    }, LAST_WINDOW_QUIT_DELAY_MS);
   });
 
   win.on('closed', () => {
-    if (mainWindow === win) {
-      mainWindow = null;
-    }
+    windows.delete(win);
   });
 
-  const targetUrl = process.env.ELECTRON_START_URL || `http://${HOST}:${port}/`;
-  win.loadURL(targetUrl);
-
-  mainWindow = win;
+  windows.add(win);
+  win.loadURL(buildWindowUrl(port, sessionId));
   return win;
+}
+
+/** Ouvre une fenêtre supplémentaire partageant le même backend et la même base SQLite. */
+function openSessionWindow() {
+  if (!backendPort) {
+    return false;
+  }
+  const now = Date.now();
+  if (now - lastWindowOpenAt < WINDOW_OPEN_DEBOUNCE_MS) {
+    return true;
+  }
+  lastWindowOpenAt = now;
+  sessionCounter += 1;
+  createMainWindow(backendPort, `session-${sessionCounter}`, sessionCounter);
+  return true;
+}
+
+function buildApplicationMenu() {
+  const template = [
+    {
+      label: 'Fichier',
+      submenu: [
+        {
+          label: 'Nouvelle fenêtre',
+          accelerator: 'CmdOrCtrl+N',
+          click: () => {
+            openSessionWindow();
+          },
+        },
+        {
+          label: 'Fermer la fenêtre',
+          role: 'close',
+        },
+        { type: 'separator' },
+        {
+          label: 'Quitter',
+          role: 'quit',
+        },
+      ],
+    },
+    { label: 'Édition', role: 'editMenu' },
+    { label: 'Affichage', role: 'viewMenu' },
+    { label: 'Fenêtre', role: 'windowMenu' },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
 const gotSingleInstanceLock = process.env.INVENTORY_DATA_DIR
@@ -411,18 +783,20 @@ if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) {
-        mainWindow.restore();
-      }
-      mainWindow.focus();
+    // Un second lancement de l'exécutable ouvre une session supplémentaire dans ce processus.
+    if (!openSessionWindow()) {
+      focusLastWindow();
     }
   });
 
   app.whenReady().then(async () => {
+    buildApplicationMenu();
+    startClientHeartbeat();
+
     try {
-      const port = await startBackend();
-      createMainWindow(port);
+      const port = await ensureBackend();
+      sessionCounter += 1;
+      createMainWindow(port, `session-${sessionCounter}`, sessionCounter);
     } catch (err) {
       const message = err instanceof Error ? (err.stack || err.message) : String(err);
       try {
@@ -437,8 +811,17 @@ if (!gotSingleInstanceLock) {
         `Impossible de démarrer le serveur local FastAPI/SQLite.\n\n${err instanceof Error ? err.message : String(err)}`
       );
       isQuitting = true;
+      stopClientHeartbeat();
       await stopBackend();
+      removeClientPresence();
+      removeRuntimeInfoFile();
       app.quit();
+    }
+  });
+
+  app.on('activate', () => {
+    if (windows.size === 0 && backendPort) {
+      openSessionWindow();
     }
   });
 
@@ -446,15 +829,33 @@ if (!gotSingleInstanceLock) {
     if (isQuitting) {
       return;
     }
-    if (backendProcess && backendProcess.exitCode === null) {
-      event.preventDefault();
-      isQuitting = true;
-      stopBackend().finally(() => {
-        app.quit();
-      });
-    } else {
-      isQuitting = true;
+    isQuitting = true;
+
+    if (!backendPort && !backendProcess && !readRuntimeInfo()) {
+      stopClientHeartbeat();
+      removeClientPresence();
+      return;
     }
+
+    event.preventDefault();
+    notifySavingBeforeQuit();
+
+    setTimeout(() => {
+      shutdownBackendForQuit()
+        .catch((err) => {
+          console.error('[backend:shutdown]', err);
+        })
+        .finally(() => {
+          stopClientHeartbeat();
+          removeClientPresence();
+          app.quit();
+        });
+    }, LAST_WINDOW_QUIT_DELAY_MS);
+  });
+
+  app.on('will-quit', () => {
+    stopClientHeartbeat();
+    removeClientPresence();
   });
 
   app.on('window-all-closed', () => {
@@ -466,9 +867,15 @@ if (!gotSingleInstanceLock) {
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.on(signal, () => {
       isQuitting = true;
-      stopBackend().finally(() => {
-        app.quit();
-      });
+      stopClientHeartbeat();
+      shutdownBackendForQuit()
+        .catch((err) => {
+          console.error('[backend:shutdown]', err);
+        })
+        .finally(() => {
+          removeClientPresence();
+          app.quit();
+        });
     });
   }
 }

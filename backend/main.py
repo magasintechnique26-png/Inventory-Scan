@@ -300,7 +300,7 @@ def serve_frontend(full_path: str) -> Response:
 
 if __name__ == "__main__":
     host = os.environ.get("INVENTORY_HOST", "127.0.0.1")
-    port = int(os.environ.get("INVENTORY_PORT", "8000"))
+    port = int(os.environ.get("INVENTORY_PORT", "8010"))
     config = uvicorn.Config(app, host=host, port=port)
     server = uvicorn.Server(config)
     app.state.uvicorn_server = server

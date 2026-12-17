@@ -46,15 +46,19 @@ def get_frontend_dir() -> Path:
     if override:
         return Path(override).expanduser().resolve()
 
+    app_dir = get_app_dir()
+    external = app_dir / "dist"
+    if external.is_dir() and (external / "index.html").is_file():
+        return external
+
     if getattr(sys, "frozen", False):
         meipass = getattr(sys, "_MEIPASS", None)
         if meipass:
             bundled = Path(meipass) / "dist"
             if bundled.exists():
                 return bundled
-        return get_app_dir() / "dist"
 
-    return get_app_dir() / "dist"
+    return external
 
 
 def normalize_code(value: str) -> str:
