@@ -49,6 +49,10 @@ export interface ScannerWorkspaceProps {
   distinctLocations: string[];
   /** Indique si la barre latérale est ouverte. */
   isSidebarOpen: boolean;
+  /** Cible de scan transmise depuis la vue Références articles (clic sur un code article). */
+  pendingScanTarget?: { codeArticle: string; requestId: number } | null;
+  /** Callback notifiant la consommation unique de la cible de scan. */
+  onPendingScanConsumed?: () => void;
   /** Callback déclenché après toute mutation de données. */
   onDataChanged: () => void;
   /** Callback déclenché lorsque seule la configuration de session change (son, focus, emplacement). */
@@ -105,6 +109,8 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
   session,
   distinctLocations,
   isSidebarOpen,
+  pendingScanTarget,
+  onPendingScanConsumed,
   onDataChanged,
   onSessionChanged,
   onNavigateToDatabase,
@@ -118,6 +124,7 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
   const scanInputRef = useRef<HTMLInputElement>(null);
   const overrideQtyInputRef = useRef<HTMLInputElement>(null);
   const blurTimerRef = useRef<number | null>(null);
+  const pendingScanHandledRef = useRef<number | null>(null);
 
   const [scanValue, setScanValue] = useState('');
   const [overrideQty, setOverrideQty] = useState<string>('');
@@ -219,7 +226,7 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
    * Analyse la trame scannée, applique la priorité des quantités (`CODE@QTE` > champ forcé > conditionnement colis)
    * puis enregistre la saisie ou bascule vers le panneau de résolution de code inconnu.
    */
-  const processScanCode = async (rawInput: string) => {
+  const processScanCode = async (rawInput: string, presetQty?: number | null) => {
     const { code, explicitQty, invalidQtyError } = parseScanTrame(rawInput);
     if (invalidQtyError) {
       playErrorBuzz(session.soundEnabled);
@@ -238,7 +245,9 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
     }
 
     let manualQty: number | null = null;
-    if (explicitQty === null && overrideQty.trim() !== '') {
+    if (explicitQty === null && presetQty !== undefined) {
+      manualQty = presetQty;
+    } else if (explicitQty === null && overrideQty.trim() !== '') {
       const parsedOverride = parseStrictDecimal(overrideQty);
       if (parsedOverride === null || parsedOverride <= 0) {
         playErrorBuzz(session.soundEnabled);
@@ -334,6 +343,42 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
     setUnknownScan({ code, qty: fallbackQty });
     setScanValue('');
   };
+
+  /**
+   * Consomme une seule fois la cible de scan transmise depuis la vue Références articles :
+   * pré-alimente le champ de scan et la quantité résolue (colisage ou 1 selon `resolveCode`)
+   * sans enregistrer automatiquement la saisie ; la validation reste manuelle.
+   */
+  useEffect(() => {
+    if (!pendingScanTarget) return;
+    if (pendingScanHandledRef.current === pendingScanTarget.requestId) return;
+    pendingScanHandledRef.current = pendingScanTarget.requestId;
+
+    const codeArticle = pendingScanTarget.codeArticle.trim();
+    onPendingScanConsumed?.();
+    if (!codeArticle) {
+      focusScanner();
+      return;
+    }
+
+    const resolved = inventoryRepo.resolveCode(codeArticle);
+    const autoQty = resolved ? resolved.defaultQty : null;
+    setEditingEntry(null);
+    setUnknownScan(null);
+    setScanError(null);
+    setStorageError(null);
+    setScanValue(codeArticle);
+    setOverrideQty(autoQty !== null ? String(autoQty) : '');
+    if (session.lockFocus) {
+      forceFocusScanner();
+    }
+  }, [
+    pendingScanTarget,
+    onPendingScanConsumed,
+    session.lockFocus,
+    focusScanner,
+    forceFocusScanner,
+  ]);
 
   const handleSelectEntryForEdit = (entry: InventoryEntry) => {
     setEditingEntry(entry);

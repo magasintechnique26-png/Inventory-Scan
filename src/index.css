@@ -113,6 +113,81 @@
   --app-warning-ink: #92400E;
 }
 
+[data-theme="slate-plum"] {
+  color-scheme: dark;
+  --app-canvas: #18191F;
+  --app-surface: #202229;
+  --app-surface-subtle: #262831;
+  --app-border: #3A3F4D;
+  --app-ink: #F1F3F8;
+  --app-ink-muted: #B8C0CE;
+  --app-primary: #4C2848;
+  --app-primary-hover: #6B3965;
+  --app-primary-fg: #FFFFFF;
+  --app-primary-ink: #E4A9DE;
+  --app-secondary: #136F63;
+  --app-secondary-hover: #188A7A;
+  --app-secondary-fg: #FFFFFF;
+  --app-secondary-ink: #63D6C4;
+  --app-danger: #9E2A2B;
+  --app-danger-fg: #FFFFFF;
+  --app-danger-bg: #2B1618;
+  --app-danger-ink: #F6B9B9;
+  --app-danger-sub: #EAA0A0;
+  --app-success: #188A7A;
+  --app-success-bg: #122622;
+  --app-success-ink: #86E6D2;
+  --app-warning: #C98A3A;
+  --app-warning-bg: #2B2115;
+  --app-warning-ink: #F5D9AA;
+}
+
+/* Accents texte lisibles sur fonds sombres tout en conservant les fonds pleins prune/sarcelle */
+[data-theme="slate-plum"] .text-primary,
+[data-theme="slate-plum"] .hover\:text-primary:hover {
+  color: var(--app-primary-ink);
+}
+
+[data-theme="slate-plum"] .text-secondary,
+[data-theme="slate-plum"] .hover\:text-secondary:hover {
+  color: var(--app-secondary-ink);
+}
+
+[data-theme="slate-plum"] .text-danger,
+[data-theme="slate-plum"] .hover\:text-danger:hover {
+  color: var(--app-danger-ink);
+}
+
+[data-theme="slate-plum"] .border-primary:not(.bg-primary) {
+  border-color: color-mix(in srgb, var(--app-primary-ink) 65%, transparent);
+}
+
+[data-theme="slate-plum"] .border-primary\/25 {
+  border-color: color-mix(in srgb, var(--app-primary-ink) 50%, transparent);
+}
+
+[data-theme="slate-plum"] .border-secondary:not(.bg-secondary) {
+  border-color: color-mix(in srgb, var(--app-secondary-ink) 60%, transparent);
+}
+
+[data-theme="slate-plum"] .focus\:border-primary:focus {
+  border-color: var(--app-primary-ink);
+}
+
+[data-theme="slate-plum"] .focus-visible\:ring-primary\/40:focus-visible,
+[data-theme="slate-plum"] .focus-visible\:ring-primary\/30:focus-visible {
+  --tw-ring-color: color-mix(in srgb, var(--app-primary-ink) 45%, transparent);
+}
+
+[data-theme="slate-plum"] tbody tr:nth-child(even) {
+  background-color: rgba(255, 255, 255, 0.024);
+}
+
+[data-theme="slate-plum"] thead,
+[data-theme="slate-plum"] .tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
 [data-theme="dark"] {
   color-scheme: dark;
   --app-canvas: #0F172A;
@@ -273,6 +348,24 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
+}
+
+/* ==========================================================================
+   Vue Impression Étiquettes Zebra : contraste renforcé via variables actives
+   ========================================================================== */
+.zebra-print-view .zebra-accent-btn:not(:disabled):hover {
+  background-color: var(--app-secondary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-ink) 35%, transparent);
+}
+
+.zebra-print-view input:not([type="checkbox"]),
+.zebra-print-view select {
+  border-color: color-mix(in srgb, var(--app-ink) 38%, var(--app-surface));
+}
+
+.zebra-print-view input::placeholder {
+  color: var(--app-ink);
+  opacity: 0.88;
 }
 
 @media (prefers-reduced-motion: reduce) {

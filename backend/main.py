@@ -100,6 +100,171 @@ class DatabaseImportRequest(BaseModel):
     )
 
 
+def _format_printer_response(
+    raw_printers: Any,
+    raw_default: Any = None,
+) -> dict[str, Any]:
+    """Normalise la liste d'imprimantes et l'imprimante par défaut."""
+    candidates: list[Any]
+    if isinstance(raw_printers, str):
+        candidates = [raw_printers]
+    elif isinstance(raw_printers, (list, tuple)):
+        candidates = list(raw_printers)
+    else:
+        candidates = []
+
+    printers: list[str] = []
+    seen: set[str] = set()
+    for entry in candidates:
+        name = ""
+        if isinstance(entry, str):
+            name = entry.strip()
+        elif isinstance(entry, dict):
+            for key in ("Name", "name", "pPrinterName"):
+                value = entry.get(key)
+                if isinstance(value, str) and value.strip():
+                    name = value.strip()
+                    break
+        if name and name not in seen:
+            seen.add(name)
+            printers.append(name)
+
+    default_printer: str | None = None
+    if isinstance(raw_default, str) and raw_default.strip():
+        default_name = raw_default.strip()
+        canonical = {name.lower(): name for name in printers}
+        default_printer = canonical.get(default_name.lower())
+    return {"printers": printers, "default_printer": default_printer}
+
+
+def _list_printers_with_powershell() -> dict[str, Any] | None:
+    """Interroge les imprimantes Windows via PowerShell (`Get-Printer`)."""
+    import json
+    import platform
+    import shutil
+    import subprocess
+
+    if platform.system() != "Windows":
+        return None
+
+    powershell = (
+        shutil.which("powershell.exe")
+        or shutil.which("powershell")
+        or shutil.which("pwsh")
+    )
+    if not powershell:
+        return None
+
+    script = (
+        "$ErrorActionPreference = 'Stop'; "
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+        "$names = @(Get-Printer | ForEach-Object { $_.Name }); "
+        "$defaultName = $null; "
+        "try { "
+        "$def = Get-CimInstance Win32_Printer -ErrorAction Stop | "
+        "Where-Object { $_.Default -eq $true } | Select-Object -First 1; "
+        "if ($null -ne $def) { $defaultName = [string]$def.Name } "
+        "} catch { "
+        "try { "
+        "$def = Get-WmiObject Win32_Printer -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.Default -eq $true } | Select-Object -First 1; "
+        "if ($null -ne $def) { $defaultName = [string]$def.Name } "
+        "} catch {} "
+        "}; "
+        "[pscustomobject]@{ printers = $names; default_printer = $defaultName } | "
+        "ConvertTo-Json -Compress -Depth 3"
+    )
+    run_kwargs: dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": 8,
+        "check": False,
+    }
+    if hasattr(subprocess, "CREATE_NO_WINDOW"):
+        run_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    try:
+        completed = subprocess.run(
+            [
+                powershell,
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                script,
+            ],
+            **run_kwargs,
+        )
+    except Exception:
+        return None
+
+    if completed.returncode != 0 or not completed.stdout.strip():
+        return None
+    payload_text = completed.stdout.lstrip("\ufeff").strip()
+    try:
+        parsed = json.loads(payload_text)
+    except Exception:
+        return None
+    if isinstance(parsed, list):
+        return _format_printer_response(parsed)
+    if isinstance(parsed, dict):
+        return _format_printer_response(
+            parsed.get("printers"),
+            parsed.get("default_printer"),
+        )
+    return None
+
+
+def _list_printers_with_win32print() -> dict[str, Any] | None:
+    """Repli de liste d'imprimantes via `win32print` si PowerShell échoue."""
+    try:
+        import win32print  # type: ignore[import-not-found]
+    except Exception:
+        return None
+
+    printers: list[str] = []
+    default_printer: str | None = None
+    try:
+        flags = getattr(win32print, "PRINTER_ENUM_LOCAL", 0) | getattr(
+            win32print, "PRINTER_ENUM_CONNECTIONS", 0
+        )
+        entries = win32print.EnumPrinters(flags, None, 2)
+        for entry in entries or []:
+            name = None
+            if isinstance(entry, dict):
+                name = entry.get("pPrinterName") or entry.get("Name")
+            elif hasattr(entry, "pPrinterName"):
+                name = getattr(entry, "pPrinterName")
+            elif isinstance(entry, (list, tuple)):
+                if len(entry) > 1 and isinstance(entry[1], str):
+                    name = entry[1]
+                elif len(entry) > 2 and isinstance(entry[2], str):
+                    name = entry[2]
+            if isinstance(name, str) and name.strip():
+                printers.append(name.strip())
+        try:
+            default_printer = win32print.GetDefaultPrinter()
+        except Exception:
+            default_printer = None
+    except Exception:
+        return None
+    return _format_printer_response(printers, default_printer)
+
+
+def list_windows_printers() -> dict[str, Any]:
+    """Liste les imprimantes Windows disponibles avec un repli propre sans erreur."""
+    for provider in (_list_printers_with_powershell, _list_printers_with_win32print):
+        try:
+            result = provider()
+        except Exception:
+            result = None
+        if result is not None:
+            return result
+    return {"printers": [], "default_printer": None}
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     """Initialise la base SQLite locale dans `data/` au démarrage et valide le WAL à l'arrêt."""
@@ -146,6 +311,12 @@ def health_check() -> dict[str, Any]:
         "frontend_available": (frontend_dir / "index.html").is_file(),
         "timestamp": utc_now_iso(),
     }
+
+
+@app.get("/api/printers")
+def read_printers() -> dict[str, Any]:
+    """Liste les imprimantes Windows disponibles et l'imprimante par défaut."""
+    return list_windows_printers()
 
 
 @app.get("/api/summary")

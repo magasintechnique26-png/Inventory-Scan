@@ -31,6 +31,12 @@ import {
   useSessionViewState,
 } from '../../hooks/useSessionViewState';
 import {
+  AppColumnLabelKey,
+  resolveColumnLabel,
+  resolveMenuLabel,
+  useAppCustomization,
+} from '../../services/appCustomizationService';
+import {
   buildBarcodesCsv,
   downloadBarcodesXlsx,
   downloadTextFile,
@@ -90,6 +96,8 @@ export interface ReferencesViewProps {
   isSidebarOpen: boolean;
   /** Callback notifiant toute modification des données locales. */
   onDataChanged: () => void;
+  /** Callback de navigation directe : ouvre la Saisie Douchette sur le code article cliqué. */
+  onSelectReferenceForScan?: (codeArticle: string) => void;
 }
 
 /** Onglet actif dans la vue Références. */
@@ -246,17 +254,23 @@ const REFERENCE_SORT_SPECS: Record<
   },
 };
 
-const BARCODE_SORT_OPTIONS = (Object.keys(BARCODE_SORT_SPECS) as BarcodeSortKey[]).map((k) => ({
-  key: k,
-  label: BARCODE_SORT_SPECS[k].label,
-}));
+const BARCODE_SORT_COLUMN_KEYS: Record<BarcodeSortKey, AppColumnLabelKey> = {
+  barcode: 'barcodes.barcode',
+  code_article: 'barcodes.reference',
+  designation: 'barcodes.designation',
+  emplacement: 'barcodes.emplacement',
+  stock_theorique: 'barcodes.stockTheorique',
+  quantite_colis: 'barcodes.quantite',
+};
 
-const REFERENCE_SORT_OPTIONS = (Object.keys(REFERENCE_SORT_SPECS) as ReferenceSortKey[]).map(
-  (k) => ({
-    key: k,
-    label: REFERENCE_SORT_SPECS[k].label,
-  })
-);
+const REFERENCE_SORT_COLUMN_KEYS: Record<ReferenceSortKey, AppColumnLabelKey> = {
+  emplacement: 'references.emplacement',
+  code_article: 'references.reference',
+  designation: 'references.designation',
+  stock_theorique: 'references.stockTheorique',
+  barcodeCount: 'references.barcodeCount',
+  updated_at: 'references.updatedAt',
+};
 
 const BARCODE_SORT_KEYS = Object.keys(BARCODE_SORT_SPECS) as BarcodeSortKey[];
 const REFERENCE_SORT_KEYS = Object.keys(REFERENCE_SORT_SPECS) as ReferenceSortKey[];
@@ -313,8 +327,30 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
   importRevision,
   isSidebarOpen,
   onDataChanged,
+  onSelectReferenceForScan,
 }) => {
   const activeTab: SubTab = viewMode;
+  const customization = useAppCustomization();
+  const getColumnLabel = (key: AppColumnLabelKey) =>
+    resolveColumnLabel(customization, key);
+  const barcodesMenuLabel = resolveMenuLabel(customization, 'barcodes');
+  const referencesMenuLabel = resolveMenuLabel(customization, 'references');
+  const barcodeSortOptions = useMemo(
+    () =>
+      BARCODE_SORT_KEYS.map((key) => ({
+        key,
+        label: resolveColumnLabel(customization, BARCODE_SORT_COLUMN_KEYS[key]),
+      })),
+    [customization]
+  );
+  const referenceSortOptions = useMemo(
+    () =>
+      REFERENCE_SORT_KEYS.map((key) => ({
+        key,
+        label: resolveColumnLabel(customization, REFERENCE_SORT_COLUMN_KEYS[key]),
+      })),
+    [customization]
+  );
   const [viewState, setViewState] = useSessionViewState<ReferencesViewState>(
     `references_view:${viewMode}`,
     DEFAULT_REFERENCES_VIEW_STATE,
@@ -859,7 +895,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
       return barcodeSort
         .map(
           (c) =>
-            `${BARCODE_SORT_SPECS[c.column].label} (${c.direction === 'asc' ? 'Croiss.' : 'Décroiss.'})`
+            `${resolveColumnLabel(customization, BARCODE_SORT_COLUMN_KEYS[c.column])} (${c.direction === 'asc' ? 'Croiss.' : 'Décroiss.'})`
         )
         .join(' → ');
     }
@@ -867,10 +903,10 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
     return refSort
       .map(
         (c) =>
-          `${REFERENCE_SORT_SPECS[c.column].label} (${c.direction === 'asc' ? 'Croiss.' : 'Décroiss.'})`
+          `${resolveColumnLabel(customization, REFERENCE_SORT_COLUMN_KEYS[c.column])} (${c.direction === 'asc' ? 'Croiss.' : 'Décroiss.'})`
       )
       .join(' → ');
-  }, [activeTab, barcodeSort, refSort]);
+  }, [activeTab, barcodeSort, refSort, customization]);
 
   return (
     <div className="space-y-5">
@@ -1076,9 +1112,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
         <div className="pt-3 border-t border-border-hairline/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="inline-flex items-center gap-2 px-3 py-1.5 bg-surface-subtle border border-border-hairline rounded-md w-fit text-xs font-medium text-ink">
             <span>
-              {activeTab === 'barcodes'
-                ? 'Liste des codes-barres'
-                : 'Références articles'}
+              {activeTab === 'barcodes' ? barcodesMenuLabel : referencesMenuLabel}
             </span>
             <span
               className={`font-mono tabular-nums ${
@@ -1261,7 +1295,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                     <thead>
                       <tr className="border-b border-border-hairline bg-surface-subtle/70 text-xs font-medium text-ink-muted">
                         <th scope="col" className="py-2.5 px-3 text-center whitespace-nowrap w-12 font-mono text-xs font-semibold text-ink-muted">
-                          N°
+                          {getColumnLabel('barcodes.lineNumber')}
                         </th>
                         <th scope="col" className="py-2.5 px-4 whitespace-nowrap">
                           <button
@@ -1269,7 +1303,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                             onClick={() => handleToggleBarcodeSort('barcode')}
                             className="inline-flex items-center gap-1.5 hover:text-ink cursor-pointer"
                           >
-                            <span>Code-Barre</span>
+                            <span>{getColumnLabel('barcodes.barcode')}</span>
                             {renderSortIcon(barcodeSort, 'barcode')}
                           </button>
                         </th>
@@ -1279,7 +1313,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                             onClick={() => handleToggleBarcodeSort('code_article')}
                             className="inline-flex items-center gap-1.5 hover:text-ink cursor-pointer"
                           >
-                            <span>Référence</span>
+                            <span>{getColumnLabel('barcodes.reference')}</span>
                             {renderSortIcon(barcodeSort, 'code_article')}
                           </button>
                         </th>
@@ -1289,7 +1323,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                             onClick={() => handleToggleBarcodeSort('designation')}
                             className="inline-flex items-center gap-1.5 hover:text-ink cursor-pointer"
                           >
-                            <span>Désignation</span>
+                            <span>{getColumnLabel('barcodes.designation')}</span>
                             {renderSortIcon(barcodeSort, 'designation')}
                           </button>
                         </th>
@@ -1299,7 +1333,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                             onClick={() => handleToggleBarcodeSort('emplacement')}
                             className="inline-flex items-center gap-1.5 hover:text-ink cursor-pointer"
                           >
-                            <span>Emplacement</span>
+                            <span>{getColumnLabel('barcodes.emplacement')}</span>
                             {renderSortIcon(barcodeSort, 'emplacement')}
                           </button>
                         </th>
@@ -1310,7 +1344,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                               onClick={() => handleToggleBarcodeSort('stock_theorique')}
                               className="inline-flex items-center justify-end gap-1.5 hover:text-ink cursor-pointer ml-auto"
                             >
-                              <span>Stock Théo.</span>
+                              <span>{getColumnLabel('barcodes.stockTheorique')}</span>
                               {renderSortIcon(barcodeSort, 'stock_theorique')}
                             </button>
                           </th>
@@ -1321,11 +1355,13 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                             onClick={() => handleToggleBarcodeSort('quantite_colis')}
                             className="inline-flex items-center justify-end gap-1.5 hover:text-ink cursor-pointer ml-auto"
                           >
-                            <span>Quantité / Incrément</span>
+                            <span>{getColumnLabel('barcodes.quantite')}</span>
                             {renderSortIcon(barcodeSort, 'quantite_colis')}
                           </button>
                         </th>
-                        <th scope="col" className="py-2.5 px-4 text-right whitespace-nowrap">Actions</th>
+                        <th scope="col" className="py-2.5 px-4 text-right whitespace-nowrap">
+                          {getColumnLabel('barcodes.actions')}
+                        </th>
                       </tr>
                       {showColumnFilters && (
                         <tr className="border-b border-border-hairline bg-canvas/60">
@@ -1695,7 +1731,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                   <thead>
                     <tr className="border-b border-border-hairline bg-surface-subtle/70 text-xs font-medium text-ink-muted">
                       <th scope="col" className="py-2.5 px-3 text-center whitespace-nowrap w-12 font-mono text-xs font-semibold text-ink-muted">
-                        N°
+                        {getColumnLabel('references.lineNumber')}
                       </th>
                       <th scope="col" className="py-2.5 px-4 whitespace-nowrap">
                         <button
@@ -1703,7 +1739,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                           onClick={() => handleToggleRefSort('emplacement')}
                           className="inline-flex items-center gap-1.5 hover:text-ink cursor-pointer"
                         >
-                          <span>Emplacement</span>
+                          <span>{getColumnLabel('references.emplacement')}</span>
                           {renderSortIcon(refSort, 'emplacement')}
                         </button>
                       </th>
@@ -1713,7 +1749,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                           onClick={() => handleToggleRefSort('code_article')}
                           className="inline-flex items-center gap-1.5 hover:text-ink cursor-pointer"
                         >
-                          <span>Référence</span>
+                          <span>{getColumnLabel('references.reference')}</span>
                           {renderSortIcon(refSort, 'code_article')}
                         </button>
                       </th>
@@ -1723,7 +1759,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                           onClick={() => handleToggleRefSort('designation')}
                           className="inline-flex items-center gap-1.5 hover:text-ink cursor-pointer"
                         >
-                          <span>Désignation</span>
+                          <span>{getColumnLabel('references.designation')}</span>
                           {renderSortIcon(refSort, 'designation')}
                         </button>
                       </th>
@@ -1733,7 +1769,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                           onClick={() => handleToggleRefSort('stock_theorique')}
                           className="inline-flex items-center justify-end gap-1.5 hover:text-ink cursor-pointer ml-auto"
                         >
-                          <span>Stock Théo.</span>
+                          <span>{getColumnLabel('references.stockTheorique')}</span>
                           {renderSortIcon(refSort, 'stock_theorique')}
                         </button>
                       </th>
@@ -1743,7 +1779,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                           onClick={() => handleToggleRefSort('barcodeCount')}
                           className="inline-flex items-center justify-end gap-1.5 hover:text-ink cursor-pointer ml-auto"
                         >
-                          <span>Codes-Barres</span>
+                          <span>{getColumnLabel('references.barcodeCount')}</span>
                           {renderSortIcon(refSort, 'barcodeCount')}
                         </button>
                       </th>
@@ -1754,13 +1790,13 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                             onClick={() => handleToggleRefSort('updated_at')}
                             className="inline-flex items-center justify-end gap-1.5 hover:text-ink cursor-pointer ml-auto"
                           >
-                            <span>Mise à jour</span>
+                            <span>{getColumnLabel('references.updatedAt')}</span>
                             {renderSortIcon(refSort, 'updated_at')}
                           </button>
                         </th>
                       )}
                       <th scope="col" className="py-2.5 px-4 text-right whitespace-nowrap">
-                        Actions
+                        {getColumnLabel('references.actions')}
                       </th>
                     </tr>
                     {showColumnFilters && (
@@ -1894,7 +1930,21 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                             />
                           </td>
                           <td className="py-2.5 px-4 font-mono text-xs font-semibold text-primary whitespace-nowrap">
-                            <span>{row.reference.code_article}</span>
+                            {onSelectReferenceForScan ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onSelectReferenceForScan(row.reference.code_article)
+                                }
+                                title={`Ouvrir ${row.reference.code_article} dans la vue Saisie Douchette`}
+                                aria-label={`Saisir la référence ${row.reference.code_article} dans la vue Saisie Douchette`}
+                                className="font-mono text-xs font-semibold text-primary hover:underline underline-offset-2 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+                              >
+                                {row.reference.code_article}
+                              </button>
+                            ) : (
+                              <span>{row.reference.code_article}</span>
+                            )}
                             {isTopMatch && (
                               <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-primary/10 text-primary border border-primary/25">
                                 Pertinent
@@ -1970,7 +2020,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
       {activeTab === 'barcodes' ? (
         <AdvancedSortModal
           isOpen={isAdvancedSortOpen}
-          columns={BARCODE_SORT_OPTIONS}
+          columns={barcodeSortOptions}
           currentCriteria={barcodeSort}
           onApply={setBarcodeSort}
           onClose={() => setIsAdvancedSortOpen(false)}
@@ -1978,7 +2028,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
       ) : (
         <AdvancedSortModal
           isOpen={isAdvancedSortOpen}
-          columns={REFERENCE_SORT_OPTIONS}
+          columns={referenceSortOptions}
           currentCriteria={refSort}
           onApply={setRefSort}
           onClose={() => setIsAdvancedSortOpen(false)}

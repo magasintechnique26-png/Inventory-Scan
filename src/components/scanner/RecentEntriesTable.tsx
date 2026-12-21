@@ -19,6 +19,11 @@ import {
   createViewFieldSetter,
   useSessionViewState,
 } from '../../hooks/useSessionViewState';
+import {
+  AppColumnLabelKey,
+  resolveColumnLabel,
+  useAppCustomization,
+} from '../../services/appCustomizationService';
 import { inventoryRepo, StorageWriteResult } from '../../services/inventoryRepository';
 import { InventoryEntry } from '../../types/inventory';
 import { normalizeCode, parseStrictDecimal, roundQty } from '../../utils/codeUtils';
@@ -239,6 +244,9 @@ export const RecentEntriesTable: React.FC<RecentEntriesTableProps> = ({
   onSelectEntry,
   onAdjustGroup,
 }) => {
+  const customization = useAppCustomization();
+  const getColumnLabel = (key: AppColumnLabelKey) =>
+    resolveColumnLabel(customization, key);
   const [confirmClearEntries, setConfirmClearEntries] = useState(false);
   const [viewState, setViewState] = useSessionViewState<RecentEntriesViewState>(
     'scanner_entries',
@@ -737,38 +745,38 @@ export const RecentEntriesTable: React.FC<RecentEntriesTableProps> = ({
                   scope="col"
                   className="py-2.5 px-3 text-center whitespace-nowrap w-12 font-mono text-xs font-semibold text-ink-muted"
                 >
-                  N°
+                  {getColumnLabel('entries.lineNumber')}
                 </th>
                 <th scope="col" className="py-2.5 px-4 whitespace-nowrap">
-                  Dernier scan
+                  {getColumnLabel('entries.lastScan')}
                 </th>
                 <th scope="col" className="py-2.5 px-4 whitespace-nowrap">
-                  Emplacement
+                  {getColumnLabel('entries.emplacement')}
                 </th>
                 <th scope="col" className="py-2.5 px-4 whitespace-nowrap">
-                  Code Article
+                  {getColumnLabel('entries.reference')}
                 </th>
                 <th scope="col" className="py-2.5 px-4 min-w-[200px]">
-                  Désignation
+                  {getColumnLabel('entries.designation')}
                 </th>
                 <th scope="col" className="py-2.5 px-4 whitespace-nowrap">
-                  Scans
+                  {getColumnLabel('entries.scans')}
                 </th>
                 <th scope="col" className="py-2.5 px-4 text-right whitespace-nowrap">
-                  Total entré
+                  {getColumnLabel('entries.total')}
                 </th>
                 <th scope="col" className="py-2.5 px-4 text-right whitespace-nowrap">
-                  Stock th.
+                  {getColumnLabel('entries.stockTheorique')}
                 </th>
                 <th
                   scope="col"
                   className="py-2.5 px-4 text-right whitespace-nowrap"
                   title="Écart = cumul article − stock théorique. Un écart négatif indique un manque."
                 >
-                  Écart / Manque
+                  {getColumnLabel('entries.variance')}
                 </th>
                 <th scope="col" className="py-2.5 px-4 text-right whitespace-nowrap">
-                  Actions
+                  {getColumnLabel('entries.actions')}
                 </th>
               </tr>
             </thead>
@@ -968,25 +976,25 @@ export const RecentEntriesTable: React.FC<RecentEntriesTableProps> = ({
                                 <thead>
                                   <tr className="border-b border-border-hairline text-[10px] uppercase tracking-wide text-ink-muted">
                                     <th scope="col" className="py-1.5 px-2 whitespace-nowrap">
-                                      Heure
+                                      {getColumnLabel('history.time')}
                                     </th>
                                     <th scope="col" className="py-1.5 px-2 whitespace-nowrap">
-                                      Code scanné
+                                      {getColumnLabel('history.barcode')}
                                     </th>
                                     <th scope="col" className="py-1.5 px-2 whitespace-nowrap">
-                                      Emplacement
+                                      {getColumnLabel('history.emplacement')}
                                     </th>
                                     <th
                                       scope="col"
                                       className="py-1.5 px-2 text-right whitespace-nowrap"
                                     >
-                                      Quantité
+                                      {getColumnLabel('history.quantity')}
                                     </th>
                                     <th
                                       scope="col"
                                       className="py-1.5 px-2 text-right whitespace-nowrap"
                                     >
-                                      Actions
+                                      {getColumnLabel('history.actions')}
                                     </th>
                                   </tr>
                                 </thead>

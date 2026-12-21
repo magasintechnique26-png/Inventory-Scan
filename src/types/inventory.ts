@@ -217,6 +217,7 @@ export type AppView =
   | 'references'
   | 'barcodes'
   | 'report'
+  | 'zebra-print'
   | 'database'
   | 'settings';
 

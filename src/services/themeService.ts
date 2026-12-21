@@ -9,6 +9,7 @@ export type AppThemeId =
   | 'emerald-warehouse'
   | 'dashboard'
   | 'odoo-style'
+  | 'slate-plum'
   | 'dark'
   | 'high-contrast';
 
@@ -80,6 +81,20 @@ export const APP_THEMES: ThemeDefinition[] = [
       primary: '#714B67',
       secondary: '#017E84',
       ink: '#212529',
+    },
+  },
+  {
+    id: 'slate-plum',
+    name: 'Ardoise Prune',
+    description:
+      'Mode sombre ardoise et charbon, accents prune aubergine, badges bleu-gris, émeraude et corail.',
+    isDark: true,
+    swatches: {
+      canvas: '#18191F',
+      surface: '#202229',
+      primary: '#4C2848',
+      secondary: '#136F63',
+      ink: '#E6E8EF',
     },
   },
   {

@@ -18,6 +18,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  Printer,
   RefreshCw,
   Settings,
 } from 'lucide-react';
@@ -26,6 +27,7 @@ import { DashboardView } from './components/dashboard/DashboardView';
 import { DatabaseView } from './components/database/DatabaseView';
 import { AppSidebar, NavItem } from './components/layout/AppSidebar';
 import { ImportModal, ImportModalMode } from './components/modals/ImportModal';
+import { ZebraPrintView } from './components/printing/ZebraPrintView';
 import { ReferencesView } from './components/references/ReferencesView';
 import {
   InventoryReportView,
@@ -41,6 +43,11 @@ import {
   applyAndSaveTheme,
   getSavedTheme,
 } from './services/themeService';
+import {
+  resolveAppName,
+  resolveMenuLabel,
+  useAppCustomization,
+} from './services/appCustomizationService';
 import { AppView } from './types/inventory';
 
 const DOCS_PATH = '/recommandation-modele-gemini';
@@ -71,6 +78,7 @@ function isAppView(value: string | null): value is AppView {
     value === 'references' ||
     value === 'barcodes' ||
     value === 'report' ||
+    value === 'zebra-print' ||
     value === 'database' ||
     value === 'settings'
   );
@@ -110,7 +118,15 @@ export default function App() {
     key: number;
   }>({ filter: 'all', key: 0 });
   const [importModalMode, setImportModalMode] = useState<ImportModalMode | null>(null);
+  const [pendingScanTarget, setPendingScanTarget] = useState<{
+    codeArticle: string;
+    requestId: number;
+  } | null>(null);
+  const scanRequestIdRef = useRef(0);
   const [activeTheme, setActiveTheme] = useState<AppThemeId>(() => getSavedTheme());
+  const customization = useAppCustomization();
+  const appName = resolveAppName(customization);
+  const compactLogoSrc = customization.compactLogo ?? customization.mainLogo;
   const [toastNotice, setToastNotice] = useState<ToastNotice | null>(null);
   const [isSavingBeforeQuit, setIsSavingBeforeQuit] = useState(false);
   const toastTimerRef = useRef<number | null>(null);
@@ -142,6 +158,12 @@ export default function App() {
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.title = `${appName} — Gestion de Stock & Scan Rapide`;
+    }
+  }, [appName]);
 
   useEffect(() => {
     try {
@@ -281,30 +303,68 @@ export default function App() {
     setReportFilterSync((prev) => (prev.key > 0 ? { filter: 'all', key: 0 } : prev));
   }, []);
 
+  const handleSelectReferenceForScan = useCallback((codeArticle: string) => {
+    scanRequestIdRef.current += 1;
+    setPendingScanTarget({ codeArticle, requestId: scanRequestIdRef.current });
+    setActiveView('scanner');
+  }, []);
+
+  const handlePendingScanConsumed = useCallback(() => {
+    setPendingScanTarget(null);
+  }, []);
+
   const navItems: NavItem[] = [
-    { id: 'dashboard', label: 'Tableau de bord', icon: LayoutDashboard, section: 'operations' },
-    { id: 'scanner', label: 'Saisie Douchette', icon: Barcode, section: 'operations' },
-    { id: 'references', label: 'Références articles', icon: Boxes, section: 'operations' },
-    { id: 'barcodes', label: 'Liste des codes-barres', icon: List, section: 'operations' },
-    { id: 'report', label: 'Écarts & Export', icon: BarChart3, section: 'operations' },
-    { id: 'database', label: 'Base de données', icon: Database, section: 'administration' },
-    { id: 'settings', label: 'Configuration', icon: Settings, section: 'administration' },
+    {
+      id: 'dashboard',
+      label: resolveMenuLabel(customization, 'dashboard'),
+      icon: LayoutDashboard,
+      section: 'operations',
+    },
+    {
+      id: 'scanner',
+      label: resolveMenuLabel(customization, 'scanner'),
+      icon: Barcode,
+      section: 'operations',
+    },
+    {
+      id: 'references',
+      label: resolveMenuLabel(customization, 'references'),
+      icon: Boxes,
+      section: 'operations',
+    },
+    {
+      id: 'barcodes',
+      label: resolveMenuLabel(customization, 'barcodes'),
+      icon: List,
+      section: 'operations',
+    },
+    {
+      id: 'report',
+      label: resolveMenuLabel(customization, 'report'),
+      icon: BarChart3,
+      section: 'operations',
+    },
+    {
+      id: 'zebra-print',
+      label: resolveMenuLabel(customization, 'zebra-print'),
+      icon: Printer,
+      section: 'operations',
+    },
+    {
+      id: 'database',
+      label: resolveMenuLabel(customization, 'database'),
+      icon: Database,
+      section: 'administration',
+    },
+    {
+      id: 'settings',
+      label: resolveMenuLabel(customization, 'settings'),
+      icon: Settings,
+      section: 'administration',
+    },
   ];
 
-  const viewTitle =
-    activeView === 'dashboard'
-      ? 'Tableau de bord'
-      : activeView === 'scanner'
-      ? 'Saisie Douchette'
-      : activeView === 'references'
-      ? 'Références articles'
-      : activeView === 'barcodes'
-      ? 'Liste des codes-barres'
-      : activeView === 'report'
-      ? 'Écarts & Export'
-      : activeView === 'database'
-      ? 'Base de données'
-      : 'Configuration';
+  const viewTitle = resolveMenuLabel(customization, activeView);
 
   const sidebarTooltip = isSidebarOpen
     ? 'Masquer la barre latérale (Ctrl+B)'
@@ -351,16 +411,35 @@ export default function App() {
             <div className="flex items-center gap-2 min-w-0">
               {!isSidebarOpen && (
                 <>
+                  {compactLogoSrc && (
+                    <img
+                      src={compactLogoSrc}
+                      alt=""
+                      aria-hidden="true"
+                      className="h-6 w-auto max-w-[72px] object-contain shrink-0"
+                    />
+                  )}
                   <span className="font-bold text-primary whitespace-nowrap shrink-0 hidden xl:inline">
-                    Inventaire Douchette
+                    {appName}
                   </span>
                   <span className="text-border-hairline hidden xl:inline" aria-hidden="true">
                     /
                   </span>
                 </>
               )}
-              <span className="text-ink-muted whitespace-nowrap hidden sm:inline">Inventaire</span>
-              <span className="text-border-hairline hidden sm:inline" aria-hidden="true">
+              <span
+                className={`text-ink-muted whitespace-nowrap hidden sm:inline ${
+                  !isSidebarOpen ? 'xl:hidden' : ''
+                }`}
+              >
+                {appName}
+              </span>
+              <span
+                className={`text-border-hairline hidden sm:inline ${
+                  !isSidebarOpen ? 'xl:hidden' : ''
+                }`}
+                aria-hidden="true"
+              >
                 /
               </span>
               <span className="font-semibold text-ink truncate">{viewTitle}</span>
@@ -503,6 +582,8 @@ export default function App() {
               session={session}
               distinctLocations={distinctLocations}
               isSidebarOpen={isSidebarOpen}
+              pendingScanTarget={pendingScanTarget}
+              onPendingScanConsumed={handlePendingScanConsumed}
               onDataChanged={refreshData}
               onSessionChanged={refreshSession}
               onNavigateToDatabase={() => setActiveView('database')}
@@ -524,6 +605,7 @@ export default function App() {
               importRevision={importRevision}
               isSidebarOpen={isSidebarOpen}
               onDataChanged={refreshData}
+              onSelectReferenceForScan={handleSelectReferenceForScan}
             />
           )}
 
@@ -548,6 +630,13 @@ export default function App() {
               filterSyncKey={reportFilterSync.key}
               onFilterSyncHandled={handleReportFilterSyncHandled}
               onDataChanged={refreshData}
+            />
+          )}
+
+          {activeView === 'zebra-print' && (
+            <ZebraPrintView
+              references={references}
+              barcodes={barcodes}
             />
           )}
 

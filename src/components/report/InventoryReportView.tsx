@@ -30,6 +30,11 @@ import {
   useSessionViewState,
 } from '../../hooks/useSessionViewState';
 import {
+  AppColumnLabelKey,
+  resolveColumnLabel,
+  useAppCustomization,
+} from '../../services/appCustomizationService';
+import {
   buildEntriesCsv,
   downloadEtatInventaireXlsx,
   downloadTextFile,
@@ -287,10 +292,17 @@ const REPORT_SORT_SPECS: Record<ReportSortKey, SortColumnSpec<ConsolidatedStockR
   },
 };
 
-const REPORT_SORT_OPTIONS = (Object.keys(REPORT_SORT_SPECS) as ReportSortKey[]).map((k) => ({
-  key: k,
-  label: REPORT_SORT_SPECS[k].label,
-}));
+const REPORT_SORT_COLUMN_KEYS: Record<ReportSortKey, AppColumnLabelKey> = {
+  emplacement: 'report.emplacement',
+  code_article: 'report.reference',
+  designation: 'report.designation',
+  barcodes_count: 'report.barcodeCount',
+  stock_theorique: 'report.stockTheorique',
+  quantite_comptee: 'report.quantiteComptee',
+  ecart: 'report.ecart',
+  last_scan_at: 'report.lastScan',
+  statut: 'report.statut',
+};
 
 const REPORT_FILTER_VALUES: readonly ReportFilter[] = [
   'all',
@@ -353,6 +365,17 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
   onFilterSyncHandled,
   onDataChanged,
 }) => {
+  const customization = useAppCustomization();
+  const getColumnLabel = (key: AppColumnLabelKey) =>
+    resolveColumnLabel(customization, key);
+  const reportSortOptions = useMemo(
+    () =>
+      REPORT_SORT_KEYS.map((key) => ({
+        key,
+        label: resolveColumnLabel(customization, REPORT_SORT_COLUMN_KEYS[key]),
+      })),
+    [customization]
+  );
   const [viewState, setViewState] = useSessionViewState<ReportViewState>(
     'report_view',
     DEFAULT_REPORT_VIEW_STATE,
@@ -621,10 +644,10 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
     return sortCriteria
       .map(
         (c) =>
-          `${REPORT_SORT_SPECS[c.column].label} (${c.direction === 'asc' ? 'Croiss.' : 'Décroiss.'})`
+          `${resolveColumnLabel(customization, REPORT_SORT_COLUMN_KEYS[c.column])} (${c.direction === 'asc' ? 'Croiss.' : 'Décroiss.'})`
       )
       .join(' → ');
-  }, [sortCriteria]);
+  }, [sortCriteria, customization]);
 
   const handleExportConsolidated = async () => {
     setIsXlsxExporting(true);
@@ -902,7 +925,7 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
                 <thead>
                   <tr className="border-b border-border-hairline bg-surface-subtle/70 text-xs font-medium text-ink-muted">
                     <th scope="col" className="py-2.5 px-3 text-center whitespace-nowrap w-12 font-mono text-xs font-semibold text-ink-muted">
-                      N°
+                      {getColumnLabel('report.lineNumber')}
                     </th>
                     <th scope="col" className="py-2.5 px-4 whitespace-nowrap">
                       <button
@@ -910,7 +933,7 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
                         onClick={() => handleToggleSort('emplacement')}
                         className="inline-flex items-center gap-1.5 hover:text-ink cursor-pointer"
                       >
-                        <span>Emplacement</span>
+                        <span>{getColumnLabel('report.emplacement')}</span>
                         {renderSortIcon('emplacement')}
                       </button>
                     </th>
@@ -920,7 +943,7 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
                         onClick={() => handleToggleSort('code_article')}
                         className="inline-flex items-center gap-1.5 hover:text-ink cursor-pointer"
                       >
-                        <span>Code Article</span>
+                        <span>{getColumnLabel('report.reference')}</span>
                         {renderSortIcon('code_article')}
                       </button>
                     </th>
@@ -930,7 +953,7 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
                         onClick={() => handleToggleSort('designation')}
                         className="inline-flex items-center gap-1.5 hover:text-ink cursor-pointer"
                       >
-                        <span>Désignation</span>
+                        <span>{getColumnLabel('report.designation')}</span>
                         {renderSortIcon('designation')}
                       </button>
                     </th>
@@ -941,7 +964,7 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
                           onClick={() => handleToggleSort('barcodes_count')}
                           className="inline-flex items-center justify-end gap-1.5 hover:text-ink cursor-pointer ml-auto"
                         >
-                          <span>Codes-Barres</span>
+                          <span>{getColumnLabel('report.barcodeCount')}</span>
                           {renderSortIcon('barcodes_count')}
                         </button>
                       </th>
@@ -952,7 +975,7 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
                         onClick={() => handleToggleSort('stock_theorique')}
                         className="inline-flex items-center justify-end gap-1.5 hover:text-ink cursor-pointer ml-auto"
                       >
-                        <span>Stock Théo.</span>
+                        <span>{getColumnLabel('report.stockTheorique')}</span>
                         {renderSortIcon('stock_theorique')}
                       </button>
                     </th>
@@ -962,7 +985,7 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
                         onClick={() => handleToggleSort('quantite_comptee')}
                         className="inline-flex items-center justify-end gap-1.5 hover:text-ink cursor-pointer ml-auto"
                       >
-                        <span>Compté</span>
+                        <span>{getColumnLabel('report.quantiteComptee')}</span>
                         {renderSortIcon('quantite_comptee')}
                       </button>
                     </th>
@@ -972,7 +995,7 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
                         onClick={() => handleToggleSort('ecart')}
                         className="inline-flex items-center justify-end gap-1.5 hover:text-ink cursor-pointer ml-auto"
                       >
-                        <span>Écart</span>
+                        <span>{getColumnLabel('report.ecart')}</span>
                         {renderSortIcon('ecart')}
                       </button>
                     </th>
@@ -983,7 +1006,7 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
                           onClick={() => handleToggleSort('last_scan_at')}
                           className="inline-flex items-center gap-1.5 hover:text-ink cursor-pointer"
                         >
-                          <span>Dernier scan</span>
+                          <span>{getColumnLabel('report.lastScan')}</span>
                           {renderSortIcon('last_scan_at')}
                         </button>
                       </th>
@@ -994,7 +1017,7 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
                         onClick={() => handleToggleSort('statut')}
                         className="inline-flex items-center gap-1.5 hover:text-ink cursor-pointer"
                       >
-                        <span>Statut</span>
+                        <span>{getColumnLabel('report.statut')}</span>
                         {renderSortIcon('statut')}
                       </button>
                     </th>
@@ -1342,7 +1365,7 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
 
       <AdvancedSortModal
         isOpen={isAdvancedSortOpen}
-        columns={REPORT_SORT_OPTIONS}
+        columns={reportSortOptions}
         currentCriteria={sortCriteria}
         onApply={setSortCriteria}
         onClose={() => setIsAdvancedSortOpen(false)}

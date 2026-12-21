@@ -5,6 +5,10 @@
 
 import React from 'react';
 import { Copy, LucideIcon } from 'lucide-react';
+import {
+  resolveAppName,
+  useAppCustomization,
+} from '../../services/appCustomizationService';
 import { AppView, BackendConnectionMode } from '../../types/inventory';
 
 /**
@@ -60,6 +64,9 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   onCopyDbPath,
   onSelectView,
 }) => {
+  const customization = useAppCustomization();
+  const appName = resolveAppName(customization);
+  const sidebarLogoSrc = customization.mainLogo ?? customization.compactLogo;
   const operationsItems = navItems.filter((item) => item.section !== 'administration');
   const adminItems = navItems.filter((item) => item.section === 'administration');
 
@@ -70,6 +77,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
       <button
         key={item.id}
         type="button"
+        data-view-id={item.id}
         onClick={() => onSelectView(item.id)}
         aria-current={isActive ? 'page' : undefined}
         className={`flex items-center justify-start gap-3 px-3.5 py-2.5 rounded-md text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
@@ -91,10 +99,20 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
       aria-label="Barre latérale"
       className="w-full lg:w-64 bg-surface border-b lg:border-b-0 lg:border-r border-border-hairline shrink-0 flex flex-col"
     >
-      <div className="px-5 py-4 border-b border-border-hairline flex items-center justify-between">
-        <span className="text-base font-bold tracking-tight text-primary whitespace-nowrap">
-          Inventaire Douchette
-        </span>
+      <div className="px-5 py-4 border-b border-border-hairline min-w-0">
+        <div className="flex flex-col items-start gap-1.5 min-w-0">
+          {sidebarLogoSrc && (
+            <img
+              src={sidebarLogoSrc}
+              alt=""
+              aria-hidden="true"
+              className="block h-auto max-h-10 max-w-full w-auto object-contain"
+            />
+          )}
+          <span className="block max-w-full text-base font-bold tracking-tight text-primary truncate">
+            {appName}
+          </span>
+        </div>
       </div>
 
       <nav

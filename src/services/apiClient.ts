@@ -78,6 +78,12 @@ export interface ApiDatabaseImportResponse {
   };
 }
 
+/** Réponse de `GET /api/printers` listant les imprimantes Windows disponibles. */
+export interface ApiPrintersResponse {
+  printers: string[];
+  default_printer: string | null;
+}
+
 function getApiBaseUrl(): string {
   const configured =
     typeof import.meta !== 'undefined' &&
@@ -185,6 +191,30 @@ export const apiClient = {
       throw new ApiUnreachableError('État de santé FastAPI invalide.');
     }
     return data;
+  },
+
+  /** Liste les imprimantes Windows et l'imprimante par défaut (`GET /api/printers`). */
+  async getPrinters(): Promise<ApiPrintersResponse> {
+    const raw = await requestJson<ApiPrintersResponse>(
+      '/api/printers',
+      { method: 'GET' },
+      15000
+    );
+    const seen = new Set<string>();
+    const printers: string[] = [];
+    for (const candidate of Array.isArray(raw?.printers) ? raw.printers : []) {
+      if (typeof candidate !== 'string') continue;
+      const name = candidate.trim();
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      printers.push(name);
+    }
+    const defaultCandidate =
+      typeof raw?.default_printer === 'string' ? raw.default_printer.trim() : '';
+    return {
+      printers,
+      default_printer: defaultCandidate || null,
+    };
   },
 
   /** Lit les statistiques agrégées SQLite (`GET /api/summary`). */
