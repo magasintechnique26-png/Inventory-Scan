@@ -184,7 +184,7 @@ export const ImportStepReport: React.FC<ImportStepReportProps> = ({
       {report.details.length > 0 && (
         <div className="border border-border-hairline rounded-md overflow-hidden bg-surface">
           <div className="px-4 py-2.5 bg-surface-subtle border-b border-border-hairline flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-ink">
+            <span className="text-xs font-semibold text-ink tabular-nums">
               Journal d’exécution ({filteredDetails.length} entrée
               {filteredDetails.length > 1 ? 's' : ''})
             </span>
@@ -214,7 +214,7 @@ export const ImportStepReport: React.FC<ImportStepReportProps> = ({
             </div>
           </div>
 
-          <div className="overflow-x-auto max-h-64 overflow-y-auto">
+          <div className="overflow-x-auto max-h-64 overflow-y-auto [scrollbar-gutter:stable]">
             <table className="w-full text-left text-xs border-collapse">
               <thead className="sticky top-0 bg-surface-subtle border-b border-border-hairline text-ink-muted">
                 <tr>

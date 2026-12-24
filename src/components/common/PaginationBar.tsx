@@ -119,7 +119,8 @@ export const PaginationBar: React.FC<PaginationBarProps> = ({
             type="button"
             onClick={() => onPageChange(1)}
             disabled={safePage <= 1}
-            aria-label="Première page"
+            title="Première page"
+            aria-label="Aller à la première page"
             className="p-1.5 rounded border border-border-hairline bg-surface text-ink-muted hover:text-ink hover:bg-surface-subtle disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
           >
             <ChevronsLeft className="w-3.5 h-3.5" />
@@ -128,6 +129,7 @@ export const PaginationBar: React.FC<PaginationBarProps> = ({
             type="button"
             onClick={() => onPageChange(safePage - 1)}
             disabled={safePage <= 1}
+            title="Page précédente"
             aria-label="Page précédente"
             className="p-1.5 rounded border border-border-hairline bg-surface text-ink-muted hover:text-ink hover:bg-surface-subtle disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
           >
@@ -164,6 +166,7 @@ export const PaginationBar: React.FC<PaginationBarProps> = ({
             type="button"
             onClick={() => onPageChange(safePage + 1)}
             disabled={safePage >= totalPages}
+            title="Page suivante"
             aria-label="Page suivante"
             className="p-1.5 rounded border border-border-hairline bg-surface text-ink-muted hover:text-ink hover:bg-surface-subtle disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
           >
@@ -173,7 +176,8 @@ export const PaginationBar: React.FC<PaginationBarProps> = ({
             type="button"
             onClick={() => onPageChange(totalPages)}
             disabled={safePage >= totalPages}
-            aria-label="Dernière page"
+            title="Dernière page"
+            aria-label="Aller à la dernière page"
             className="p-1.5 rounded border border-border-hairline bg-surface text-ink-muted hover:text-ink hover:bg-surface-subtle disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
           >
             <ChevronsRight className="w-3.5 h-3.5" />

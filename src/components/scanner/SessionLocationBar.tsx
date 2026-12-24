@@ -64,7 +64,7 @@ export const SessionLocationBar: React.FC<SessionLocationBarProps> = ({
     setEditing(true);
     setLocationNotice(null);
     window.requestAnimationFrame(() => {
-      locationInputRef.current?.focus();
+      locationInputRef.current?.focus({ preventScroll: true });
       locationInputRef.current?.select();
     });
   };

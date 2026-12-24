@@ -26,7 +26,7 @@ import {
 } from '../types/inventory';
 import { generateId, normalizeCode, roundQty } from '../utils/codeUtils';
 import { computeStockVariance } from '../utils/entryGrouping';
-import { createDemoSeed, createStressSeed } from './seedData';
+import { createDemoSeed } from './seedData';
 
 /**
  * Résultat explicite d'une opération d'écriture dans le stockage local.
@@ -183,12 +183,6 @@ export interface InventoryRepository {
 
   /** Réinitialise la base avec le jeu d'essai standard. */
   loadDemoData(): StorageWriteResult;
-  /** Remplace la base par un jeu de test de charge (5 400 codes-barres par défaut). */
-  loadStressTestData(
-    targetBarcodes?: number
-  ):
-    | { ok: true; referencesCount: number; barcodesCount: number }
-    | { ok: false; error: string };
   /** Efface `stock_references` ainsi que `product_barcodes` et `inventory_entries` liés en cascade. */
   clearStockReferences(): StorageWriteResult;
   /** Vide intégralement toutes les tables locales et réinitialise l'emplacement actif. */
@@ -465,30 +459,8 @@ class LocalStorageInventoryRepository implements InventoryRepository {
   };
 
   constructor() {
-    this.ensureInitialized();
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('storage', this.handleStorageEvent);
-    }
-  }
-
-  /**
-   * Initialise la base locale avec les données de démonstration au premier lancement.
-   */
-  private ensureInitialized(): void {
-    try {
-      const initialized = localStorage.getItem(STORAGE_KEYS.INITIALIZED);
-      if (!initialized) {
-        const seed = createDemoSeed();
-        const r1 = this.writeTable(STORAGE_KEYS.REFERENCES, seed.references);
-        const r2 = this.writeTable(STORAGE_KEYS.BARCODES, seed.barcodes);
-        const r3 = this.writeTable(STORAGE_KEYS.ENTRIES, seed.entries);
-        const r4 = this.writeTable(STORAGE_KEYS.SESSION, DEFAULT_SESSION);
-        if (r1.ok && r2.ok && r3.ok && r4.ok) {
-          localStorage.setItem(STORAGE_KEYS.INITIALIZED, '1');
-        }
-      }
-    } catch {
-      // Tolérance si localStorage est désactivé (mode privé strict)
     }
   }
 
@@ -2182,57 +2154,6 @@ class LocalStorageInventoryRepository implements InventoryRepository {
       return { ok: false, error: formatStorageWriteError(error) };
     }
     return { ok: true };
-  }
-
-  /** @inheritdoc */
-  loadStressTestData(
-    targetBarcodes = 5400
-  ):
-    | { ok: true; referencesCount: number; barcodesCount: number }
-    | { ok: false; error: string } {
-    const prevRefs = this.getReferences();
-    const prevBarcodes = this.getBarcodes();
-    const prevEntries = this.getEntries();
-    const prevSession = this.getSessionConfig();
-
-    const seed = createStressSeed(targetBarcodes);
-    const rEntries = this.writeTable(STORAGE_KEYS.ENTRIES, []);
-    if (!rEntries.ok) return rEntries;
-
-    const rRefs = this.writeTable(STORAGE_KEYS.REFERENCES, seed.references);
-    if (!rRefs.ok) {
-      this.writeTable(STORAGE_KEYS.ENTRIES, prevEntries);
-      return rRefs;
-    }
-
-    const rBarcodes = this.writeTable(STORAGE_KEYS.BARCODES, seed.barcodes);
-    if (!rBarcodes.ok) {
-      this.writeTable(STORAGE_KEYS.REFERENCES, prevRefs);
-      this.writeTable(STORAGE_KEYS.ENTRIES, prevEntries);
-      return rBarcodes;
-    }
-
-    const rSession = this.writeTable(STORAGE_KEYS.SESSION, DEFAULT_SESSION);
-    if (!rSession.ok) {
-      this.writeTable(STORAGE_KEYS.REFERENCES, prevRefs);
-      this.writeTable(STORAGE_KEYS.BARCODES, prevBarcodes);
-      this.writeTable(STORAGE_KEYS.ENTRIES, prevEntries);
-      this.writeTable(STORAGE_KEYS.SESSION, prevSession);
-      return rSession;
-    }
-
-    clearSessionActiveEmplacement();
-    try {
-      localStorage.setItem(STORAGE_KEYS.INITIALIZED, '1');
-    } catch (error) {
-      return { ok: false, error: formatStorageWriteError(error) };
-    }
-
-    return {
-      ok: true,
-      referencesCount: seed.references.length,
-      barcodesCount: seed.barcodes.length,
-    };
   }
 
   /** @inheritdoc */

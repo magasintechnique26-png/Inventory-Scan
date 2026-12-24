@@ -1202,7 +1202,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
                 <h3 id="full-reset-title" className="text-sm font-semibold text-danger-ink">
                   Réinitialiser toute la base
                 </h3>
-                <p className="text-xs text-danger-sub leading-relaxed">
+                <p className="text-xs text-danger-sub leading-[1.45]">
                   Action critique irréversible : vide intégralement les tables{' '}
                   <span className="font-mono">inventory_entries</span> (
                   <strong className="font-mono tabular-nums text-ink">{entries.length}</strong>),{' '}
@@ -1300,7 +1300,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
                       : 'Avertissement critique : suppression en cascade'}
                   </h3>
                   {purgeTarget === 'entries' ? (
-                    <p className="text-xs text-danger-sub leading-relaxed">
+                    <p className="text-xs text-danger-sub leading-[1.45]">
                       Cette action va supprimer définitivement{' '}
                       <strong className="font-mono tabular-nums">{entries.length}</strong> saisie(s) dans{' '}
                       <span className="font-mono">inventory_entries</span>. Les{' '}
@@ -1308,7 +1308,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
                       <strong className="font-mono tabular-nums">{barcodes.length}</strong> code(s)-barres resteront intacts.
                     </p>
                   ) : (
-                    <p className="text-xs text-danger-sub leading-relaxed">
+                    <p className="text-xs text-danger-sub leading-[1.45]">
                       La suppression de la table <span className="font-mono">stock_references</span> (
                       <strong className="font-mono tabular-nums">{references.length}</strong> article(s)) entraîne
                       obligatoirement la purge en cascade de{' '}

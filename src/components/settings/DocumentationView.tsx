@@ -108,7 +108,7 @@ export const DocumentationView: React.FC<DocumentationViewProps> = ({ onBackToAp
         <div className="flex items-center gap-3 min-w-0">
           <BookOpen className="w-5 h-5 text-primary shrink-0" />
           <div className="min-w-0">
-            <h1 className="text-base font-semibold text-ink truncate">
+            <h1 className="text-lg font-semibold text-ink truncate">
               Documentation &amp; Journal des sessions — /recommandation-modele-gemini
             </h1>
           </div>
@@ -128,7 +128,7 @@ export const DocumentationView: React.FC<DocumentationViewProps> = ({ onBackToAp
           <h2 className="text-base font-semibold text-ink">
             Socle technique &amp; Recommandations de développement
           </h2>
-          <p className="text-sm text-ink-muted leading-relaxed">
+          <p className="text-sm text-ink-muted leading-[1.45]">
             L’application <strong className="font-semibold text-ink">Inventaire Douchette</strong>{' '}
             repose sur une architecture React 19 + TypeScript strict + Vite 8 + Tailwind CSS v4
             isolant la persistance derrière le contrat synchrone{' '}
@@ -152,7 +152,7 @@ export const DocumentationView: React.FC<DocumentationViewProps> = ({ onBackToAp
 
               <div className="space-y-1">
                 <h3 className="text-xs font-semibold text-ink-muted">Objectif / Contexte</h3>
-                <p className="text-sm text-ink leading-relaxed">{session.objectif}</p>
+                <p className="text-sm text-ink leading-[1.45]">{session.objectif}</p>
               </div>
 
               <div className="space-y-1.5">
@@ -180,7 +180,7 @@ export const DocumentationView: React.FC<DocumentationViewProps> = ({ onBackToAp
                   <h3 className="text-xs font-semibold text-ink-muted">
                     Décisions &amp; Règles à préserver
                   </h3>
-                  <ul className="list-disc pl-4 space-y-1 text-xs text-ink-muted leading-relaxed">
+                  <ul className="list-disc pl-4 space-y-1 text-xs text-ink-muted leading-[1.45]">
                     {session.regles.map((rule, idx) => (
                       <li key={idx}>{rule}</li>
                     ))}

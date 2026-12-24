@@ -69,7 +69,7 @@ src/
 │   ├── importWizardEngine.ts                   # Moteur d'import : doublons, diff, intégrité ref_id
 │   ├── exportService.ts                        # Génération et téléchargement CSV / XLSX / JSON
 │   ├── pdfExportService.ts                     # Exports PDF Code 128 (fiches et emplacements)
-│   ├── seedData.ts                             # Jeux d'essai standard et charge (5 400 codes)
+│   ├── seedData.ts                             # Jeu d'essai standard
 │   └── themeService.ts                         # Thèmes visuels et persistance des préférences
 ├── utils/
 │   ├── codeUtils.ts                            # Normalisation, arrondi, UUID et parsing CODE@QTE
@@ -132,7 +132,7 @@ src/
 - **`src/services/importWizardEngine.ts`** : Moteur unifié de l'assistant d'import : contrôle des doublons internes, validation des clés `ref_id`, calcul des diffs champ par champ et exécution non destructive (création / mise à jour sur place).
 - **`src/services/exportService.ts`** : Génère et déclenche le téléchargement côté client des exports CSV UTF-8 avec BOM et séparateur `;` (`buildConsolidatedCsv`, `buildEntriesCsv`, `buildBarcodesCsv`, `downloadTextFile`) ainsi que des classeurs Excel et des sauvegardes JSON, avec neutralisation anti-injection de formules tableur (`sanitizeSpreadsheetText`).
 - **`src/services/pdfExportService.ts`** : Génère les fiches d'inventaire et listes d'emplacements PDF avec codes-barres Code 128 (`jspdf` + `jsbarcode`) et contrôle la largeur du module imprimé.
-- **`src/services/seedData.ts`** : Fournit `createDemoSeed()` (catalogue initial illustrant le `1:N` et les colisages) et `createStressSeed(targetBarcodes)` (jeu volumétrique de 5 400 codes-barres par défaut pour tester la pagination et la recherche).
+- **`src/services/seedData.ts`** : Fournit `createDemoSeed()` (catalogue illustrant le `1:N` et les colisages) pour le chargement manuel du jeu d'essai standard.
 - **`src/services/themeService.ts`** : Applique et persiste les thèmes visuels de l'application.
 
 #### Utilitaires (`src/utils/`)

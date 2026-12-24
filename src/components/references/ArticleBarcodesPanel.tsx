@@ -41,7 +41,7 @@ export const ArticleBarcodesPanel: React.FC<ArticleBarcodesPanelProps> = ({
 
   useEffect(() => {
     setStatus(null);
-    window.requestAnimationFrame(() => inputRef.current?.focus());
+    window.requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
   }, [reference.id]);
 
   useEffect(() => {
@@ -117,7 +117,7 @@ export const ArticleBarcodesPanel: React.FC<ArticleBarcodesPanelProps> = ({
       text: `Code-barres ${result.barcode.barcode} ajouté sur ${reference.code_article} (x${result.barcode.quantite_colis}).`,
     });
     onDataChanged();
-    window.requestAnimationFrame(() => inputRef.current?.focus());
+    window.requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
   };
 
   return (
@@ -223,7 +223,7 @@ export const ArticleBarcodesPanel: React.FC<ArticleBarcodesPanelProps> = ({
                     <th scope="col" className="py-2 px-3 text-right">Mise à jour</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-border-hairline/70 text-sm">
+                <tbody className="divide-y divide-border-hairline/70 text-xs">
                   {linkedBarcodes.map((bc) => (
                     <tr key={bc.id} className="hover:bg-surface-subtle/70">
                       <td className="py-2 px-3 font-mono text-xs font-semibold text-ink">

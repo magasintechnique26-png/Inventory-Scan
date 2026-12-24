@@ -47,8 +47,16 @@ import { inventoryRepo } from '../../services/inventoryRepository';
 import {
   APP_THEMES,
   AppThemeId,
+  DEFAULT_TYPOGRAPHY_SETTINGS,
+  HEADING_FONT_SIZE_MAX_PX,
+  HEADING_FONT_SIZE_MIN_PX,
+  LABELS_FONT_SIZE_MAX_PX,
+  LABELS_FONT_SIZE_MIN_PX,
   THEME_STORAGE_KEY,
+  TYPOGRAPHY_FONT_OPTIONS,
   ThemeDefinition,
+  TypographyFontId,
+  resolveTypographyFontLabel,
 } from '../../services/themeService';
 import { SessionConfig } from '../../types/inventory';
 
@@ -78,6 +86,132 @@ export interface SettingsViewProps {
   onSessionChanged: () => void;
   onOpenDocumentation?: () => void;
 }
+
+interface TypographyControlCardProps {
+  idPrefix: string;
+  title: string;
+  description: string;
+  previewText: string;
+  fontFamily: TypographyFontId;
+  fontSizePx: number;
+  minPx: number;
+  maxPx: number;
+  onFontFamilyChange: (value: TypographyFontId) => void;
+  onFontSizeChange: (value: number) => void;
+  onReset: () => void;
+}
+
+const TypographyControlCard: React.FC<TypographyControlCardProps> = ({
+  idPrefix,
+  title,
+  description,
+  previewText,
+  fontFamily,
+  fontSizePx,
+  minPx,
+  maxPx,
+  onFontFamilyChange,
+  onFontSizeChange,
+  onReset,
+}) => (
+  <section className="bg-surface border border-border-hairline rounded-lg p-6 space-y-4">
+    <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 pb-4 border-b border-border-hairline">
+      <div className="flex items-start gap-3">
+        <div className="w-10 h-10 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+          <Type className="w-5 h-5" />
+        </div>
+        <div>
+          <h2 className="text-lg font-semibold text-ink">{title}</h2>
+          <p className="text-sm text-ink-muted">{description}</p>
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={onReset}
+        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-ink bg-surface border border-border-hairline hover:bg-surface-subtle rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+      >
+        <RotateCcw className="w-3.5 h-3.5 text-primary" />
+        <span>Réinitialiser</span>
+      </button>
+    </div>
+
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <label htmlFor={`${idPrefix}-font`} className="block space-y-1.5">
+        <span className="block text-xs font-medium text-ink-muted">Police</span>
+        <select
+          id={`${idPrefix}-font`}
+          value={fontFamily}
+          onChange={(e) =>
+            onFontFamilyChange(e.target.value as TypographyFontId)
+          }
+          className="w-full px-3 py-2 text-sm bg-surface-subtle border border-border-hairline rounded-md text-ink focus:bg-surface focus:outline-none focus:border-primary"
+        >
+          {TYPOGRAPHY_FONT_OPTIONS.map((option) => (
+            <option key={option.id} value={option.id}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <div className="space-y-1.5">
+        <label
+          htmlFor={`${idPrefix}-size`}
+          className="block text-xs font-medium text-ink-muted"
+        >
+          Taille ({minPx} px à {maxPx} px)
+        </label>
+        <div className="flex items-center gap-3">
+          <input
+            id={`${idPrefix}-size-range`}
+            type="range"
+            min={minPx}
+            max={maxPx}
+            step={1}
+            value={fontSizePx}
+            aria-label={`Curseur de taille — ${title}`}
+            onChange={(e) => onFontSizeChange(Number(e.target.value))}
+            className="flex-1 accent-primary cursor-pointer"
+          />
+          <div className="flex items-center gap-1 shrink-0">
+            <input
+              id={`${idPrefix}-size`}
+              type="number"
+              min={minPx}
+              max={maxPx}
+              step={1}
+              value={fontSizePx}
+              aria-label={`Taille en pixels — ${title}`}
+              onChange={(e) => {
+                if (e.target.value === '') {
+                  return;
+                }
+                const value = Number(e.target.value);
+                if (Number.isFinite(value)) {
+                  onFontSizeChange(value);
+                }
+              }}
+              className="w-20 px-2 py-2 text-sm bg-surface-subtle border border-border-hairline rounded-md text-ink focus:bg-surface focus:outline-none focus:border-primary tabular-nums"
+            />
+            <span className="text-xs text-ink-muted">px</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div className="rounded-md border border-dashed border-border-hairline bg-surface-subtle/30 px-3 py-2">
+      <p
+        style={{
+          fontFamily: `var(--smaet-${idPrefix === 'labels-typography' ? 'label' : 'heading'}-font)`,
+          fontSize: `var(--smaet-${idPrefix === 'labels-typography' ? 'label' : 'heading'}-size)`,
+        }}
+        className="font-semibold text-ink"
+      >
+        {previewText}
+      </p>
+    </div>
+  </section>
+);
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   activeTheme,
@@ -135,6 +269,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const columnLabels: Partial<Record<AppColumnLabelKey, string>> = {};
     columnLabels[key] = value;
     applyCustomizationPatch({ columnLabels });
+  };
+
+  const handleResetLabelsTypography = () => {
+    applyCustomizationPatch(
+      {
+        labelsFontFamily: DEFAULT_TYPOGRAPHY_SETTINGS.labelsFontFamily,
+        labelsFontSizePx: DEFAULT_TYPOGRAPHY_SETTINGS.labelsFontSizePx,
+      },
+      'Typographie des libellés réinitialisée (Système, 12 px).'
+    );
+  };
+
+  const handleResetHeadingTypography = () => {
+    applyCustomizationPatch(
+      {
+        headingFontFamily: DEFAULT_TYPOGRAPHY_SETTINGS.headingFontFamily,
+        headingFontSizePx: DEFAULT_TYPOGRAPHY_SETTINGS.headingFontSizePx,
+      },
+      'Typographie des titres réinitialisée (Système, 16 px).'
+    );
   };
 
   const handleLogoFileSelected = (
@@ -256,6 +410,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       compactLogo: baseline.customization.compactLogo,
       menuLabels: baseline.customization.menuLabels,
       columnLabels: baseline.customization.columnLabels,
+      labelsFontFamily: baseline.customization.labelsFontFamily,
+      labelsFontSizePx: baseline.customization.labelsFontSizePx,
+      headingFontFamily: baseline.customization.headingFontFamily,
+      headingFontSizePx: baseline.customization.headingFontSizePx,
     });
     const sessionResult = inventoryRepo.updateSessionConfig({
       soundEnabled: baseline.soundEnabled,
@@ -287,7 +445,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   return (
-    <div className="flex flex-col min-h-[calc(100vh-7.5rem)] max-w-5xl">
+    <div className="flex flex-col min-h-full max-w-5xl">
       <div className="flex-1 space-y-5 pb-6">
         <div>
           <h1 className="text-lg font-semibold text-ink">Configuration</h1>
@@ -295,6 +453,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             Organisez les réglages de l’application par catégorie. Les modifications sont
             appliquées et sauvegardées localement dans ce navigateur.
           </p>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveTab('labels')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-ink bg-surface border border-border-hairline hover:bg-surface-subtle rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+            >
+              <Type className="w-3.5 h-3.5 text-primary" />
+              <span>
+                Libellés : {resolveTypographyFontLabel(customization.labelsFontFamily)} ·{' '}
+                {customization.labelsFontSizePx} px
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('identity')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-ink bg-surface border border-border-hairline hover:bg-surface-subtle rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+            >
+              <Type className="w-3.5 h-3.5 text-primary" />
+              <span>
+                Titres / en-têtes :{' '}
+                {resolveTypographyFontLabel(customization.headingFontFamily)} ·{' '}
+                {customization.headingFontSizePx} px
+              </span>
+            </button>
+          </div>
         </div>
 
         <div
@@ -435,7 +618,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           </span>
                         )}
                       </div>
-                      <p className="text-xs text-ink-muted mt-1 leading-relaxed">
+                      <p className="text-xs text-ink-muted mt-1 leading-[1.45]">
                         {theme.description}
                       </p>
                     </button>
@@ -497,6 +680,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </p>
               </div>
             </section>
+
+            {/* Typographie des titres et en-têtes */}
+            <TypographyControlCard
+              idPrefix="heading-typography"
+              title="Police et taille des titres / en-têtes"
+              description="Ces réglages s’appliquent immédiatement aux titres de vues et à la hiérarchie des en-têtes via les variables CSS dédiées."
+              previewText="Aperçu des titres et en-têtes"
+              fontFamily={customization.headingFontFamily}
+              fontSizePx={customization.headingFontSizePx}
+              minPx={HEADING_FONT_SIZE_MIN_PX}
+              maxPx={HEADING_FONT_SIZE_MAX_PX}
+              onFontFamilyChange={(value) =>
+                applyCustomizationPatch(
+                  { headingFontFamily: value },
+                  'Police des titres / en-têtes enregistrée localement.'
+                )
+              }
+              onFontSizeChange={(value) =>
+                applyCustomizationPatch({ headingFontSizePx: value })
+              }
+              onReset={handleResetHeadingTypography}
+            />
 
             {/* Logos & images */}
             <section className="bg-surface border border-border-hairline rounded-lg p-6 space-y-4">
@@ -619,6 +824,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             aria-labelledby="settings-tab-labels"
             className="space-y-5"
           >
+            {/* Typographie des libellés */}
+            <TypographyControlCard
+              idPrefix="labels-typography"
+              title="Police et taille des libellés"
+              description="Ces réglages s’appliquent immédiatement aux libellés, aux champs et aux tableaux via les variables CSS dédiées."
+              previewText="Aperçu des libellés et du texte"
+              fontFamily={customization.labelsFontFamily}
+              fontSizePx={customization.labelsFontSizePx}
+              minPx={LABELS_FONT_SIZE_MIN_PX}
+              maxPx={LABELS_FONT_SIZE_MAX_PX}
+              onFontFamilyChange={(value) =>
+                applyCustomizationPatch(
+                  { labelsFontFamily: value },
+                  'Police des libellés enregistrée localement.'
+                )
+              }
+              onFontSizeChange={(value) =>
+                applyCustomizationPatch({ labelsFontSizePx: value })
+              }
+              onReset={handleResetLabelsTypography}
+            />
+
             {/* Noms des menus */}
             <section className="bg-surface border border-border-hairline rounded-lg p-6 space-y-4">
               <div className="flex items-start gap-3 pb-4 border-b border-border-hairline">
@@ -821,7 +1048,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </h2>
                     <p className="text-xs text-ink-muted mt-0.5">
                       Restaure le nom de l’application, les logos, les noms des menus et
-                      des colonnes aux valeurs par défaut.
+                      des colonnes ainsi que les polices et tailles des libellés et titres
+                      aux valeurs par défaut.
                     </p>
                   </div>
                 </div>

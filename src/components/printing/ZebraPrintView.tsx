@@ -13,6 +13,8 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Copy,
   Download,
   Eye,
@@ -481,7 +483,7 @@ export const ZebraPrintView: React.FC<ZebraPrintViewProps> = ({
     const input = locationInputRef.current;
     if (input && document.activeElement !== input) {
       skipNextLocationFocusOpenRef.current = true;
-      input.focus();
+      input.focus({ preventScroll: true });
     }
   };
 
@@ -1065,7 +1067,7 @@ export const ZebraPrintView: React.FC<ZebraPrintViewProps> = ({
       {/* En-tête de la vue */}
       <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4 pb-4 border-b border-border-hairline">
         <div className="min-w-0">
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-ink">
+          <h1 className="text-xl font-semibold tracking-tight text-ink">
             Impression Étiquettes Zebra
           </h1>
           <p className="text-sm text-ink mt-1">
@@ -1201,7 +1203,7 @@ export const ZebraPrintView: React.FC<ZebraPrintViewProps> = ({
                       const nextOpen = !isLocationDropdownOpen;
                       setIsLocationDropdownOpen(nextOpen);
                       if (nextOpen) {
-                        locationInputRef.current?.focus();
+                        locationInputRef.current?.focus({ preventScroll: true });
                       }
                     }}
                     aria-label={
@@ -1378,7 +1380,7 @@ export const ZebraPrintView: React.FC<ZebraPrintViewProps> = ({
                   onClick={handleSelectAllFiltered}
                   disabled={filteredRows.length === 0 || allFilteredSelected}
                   title="Agit sur le résultat filtré (toutes les pages), pas uniquement sur la page courante."
-                  className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-md border border-primary/50 bg-surface text-ink hover:bg-primary/10 disabled:bg-surface-subtle disabled:text-ink disabled:opacity-100 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                  className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium tabular-nums rounded-md border border-primary/50 bg-surface text-ink hover:bg-primary/10 disabled:bg-surface-subtle disabled:text-ink disabled:opacity-100 disabled:cursor-not-allowed cursor-pointer transition-colors"
                 >
                   <Check className="w-3.5 h-3.5" />
                   <span>Tout sélectionner (filtrés : {filteredRows.length})</span>
@@ -1388,7 +1390,7 @@ export const ZebraPrintView: React.FC<ZebraPrintViewProps> = ({
                   onClick={handleDeselectAllFiltered}
                   disabled={!someFilteredSelected}
                   title="Agit sur le résultat filtré (toutes les pages), pas uniquement sur la page courante."
-                  className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-md border border-border-hairline bg-surface text-ink hover:bg-surface-subtle disabled:bg-surface-subtle disabled:text-ink disabled:opacity-100 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                  className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium tabular-nums rounded-md border border-border-hairline bg-surface text-ink hover:bg-surface-subtle disabled:bg-surface-subtle disabled:text-ink disabled:opacity-100 disabled:cursor-not-allowed cursor-pointer transition-colors"
                 >
                   <Square className="w-3.5 h-3.5" />
                   <span>Tout désélectionner (filtrés : {filteredRows.length})</span>
@@ -1416,7 +1418,7 @@ export const ZebraPrintView: React.FC<ZebraPrintViewProps> = ({
           </div>
 
           <div className="border border-border-hairline rounded-lg overflow-hidden">
-            <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
+            <div className="overflow-x-auto max-h-[520px] overflow-y-auto [scrollbar-gutter:stable]">
               <table className="w-full min-w-[760px] border-collapse text-left">
                 <thead className="sticky top-0 z-10 bg-surface-subtle">
                   <tr className="border-b border-border-hairline text-xs text-ink">
@@ -1533,8 +1535,19 @@ export const ZebraPrintView: React.FC<ZebraPrintViewProps> = ({
                 </select>
                 <button
                   type="button"
+                  onClick={() => setCurrentPage(1)}
+                  disabled={safePage <= 1}
+                  title="Première page"
+                  aria-label="Aller à la première page"
+                  className="p-1.5 rounded border border-border-hairline bg-surface text-ink hover:text-ink disabled:bg-surface-subtle disabled:text-ink disabled:opacity-100 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <ChevronsLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
                   onClick={() => setCurrentPage(Math.max(1, safePage - 1))}
                   disabled={safePage <= 1}
+                  title="Page précédente"
                   aria-label="Page précédente"
                   className="p-1.5 rounded border border-border-hairline bg-surface text-ink hover:text-ink disabled:bg-surface-subtle disabled:text-ink disabled:opacity-100 disabled:cursor-not-allowed cursor-pointer"
                 >
@@ -1547,10 +1560,21 @@ export const ZebraPrintView: React.FC<ZebraPrintViewProps> = ({
                   type="button"
                   onClick={() => setCurrentPage(Math.min(totalPages, safePage + 1))}
                   disabled={safePage >= totalPages}
+                  title="Page suivante"
                   aria-label="Page suivante"
                   className="p-1.5 rounded border border-border-hairline bg-surface text-ink hover:text-ink disabled:bg-surface-subtle disabled:text-ink disabled:opacity-100 disabled:cursor-not-allowed cursor-pointer"
                 >
                   <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage(totalPages)}
+                  disabled={safePage >= totalPages}
+                  title="Dernière page"
+                  aria-label="Aller à la dernière page"
+                  className="p-1.5 rounded border border-border-hairline bg-surface text-ink hover:text-ink disabled:bg-surface-subtle disabled:text-ink disabled:opacity-100 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <ChevronsRight className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
@@ -1713,7 +1737,7 @@ export const ZebraPrintView: React.FC<ZebraPrintViewProps> = ({
                   <dd className="font-mono text-ink">x{activeQuantity}</dd>
                 </div>
               </dl>
-              <div className="flex items-center justify-between gap-2 text-[11px] text-ink border-t border-border-hairline pt-2">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-ink border-t border-border-hairline pt-2 tabular-nums">
                 <span>
                   {activeLabel.widthMm} × {activeLabel.heightMm} mm
                 </span>
@@ -1762,7 +1786,7 @@ export const ZebraPrintView: React.FC<ZebraPrintViewProps> = ({
               ) : (
                 <Printer className="w-4 h-4" />
               )}
-              <span>
+              <span className="tabular-nums">
                 Imprimer le lot ({totalLabels} étiquette
                 {totalLabels > 1 ? 's' : ''})
               </span>
@@ -1818,7 +1842,7 @@ export const ZebraPrintView: React.FC<ZebraPrintViewProps> = ({
                 <Eye className="w-4 h-4 text-ink shrink-0" />
                 <h3
                   id="zebra-preview-title"
-                  className="text-sm font-semibold text-ink"
+                  className="text-sm font-semibold text-ink tabular-nums"
                 >
                   Aperçu avant impression — {exportLabelCount} étiquette
                   {exportLabelCount > 1 ? 's' : ''}
@@ -1836,7 +1860,7 @@ export const ZebraPrintView: React.FC<ZebraPrintViewProps> = ({
             </div>
 
             <div className="p-5 space-y-4 overflow-y-auto">
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink tabular-nums">
                 <span>
                   Source :{' '}
                   <strong className="text-ink">
@@ -1894,7 +1918,7 @@ export const ZebraPrintView: React.FC<ZebraPrintViewProps> = ({
               )}
 
               {exportLabelCount > previewModalLabels.length && (
-                <p className="text-[11px] text-ink">
+                <p className="text-[11px] text-ink tabular-nums">
                   Aperçu limité aux {previewModalLabels.length} premières étiquettes sur{' '}
                   {exportLabelCount}. L'impression générera la totalité du lot.
                 </p>
@@ -1921,7 +1945,7 @@ export const ZebraPrintView: React.FC<ZebraPrintViewProps> = ({
                 ) : (
                   <Printer className="w-3.5 h-3.5" />
                 )}
-                <span>
+                <span className="tabular-nums">
                   Imprimer ({exportLabelCount} étiquette
                   {exportLabelCount > 1 ? 's' : ''})
                 </span>
@@ -2165,7 +2189,7 @@ export const ZebraPrintView: React.FC<ZebraPrintViewProps> = ({
                   </label>
                 </div>
 
-                <p className="text-[11px] text-ink leading-relaxed">
+                <p className="text-[11px] text-ink leading-[1.45]">
                   Le rendu ZPL utilise <strong>~SD{advancedSettings.darkness}</strong>,{' '}
                   <strong>^PR{advancedSettings.speed}</strong>,{' '}
                   <strong>
@@ -2185,7 +2209,7 @@ export const ZebraPrintView: React.FC<ZebraPrintViewProps> = ({
 
               <div className="lg:col-span-7 space-y-2 min-w-0">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-ink">
+                  <span className="text-xs font-semibold text-ink tabular-nums">
                     Aperçu {advancedPreviewMode === 'zpl' ? 'du flux ZPL' : 'étiquette'} (
                     {exportLabelCount} étiquette
                     {exportLabelCount > 1 ? 's' : ''})
@@ -2221,7 +2245,7 @@ export const ZebraPrintView: React.FC<ZebraPrintViewProps> = ({
                         Étiquette
                       </button>
                     </div>
-                    <span className="text-[11px] text-ink font-mono">
+                    <span className="text-[11px] text-ink font-mono tabular-nums">
                       {advancedSettings.labelWidthMm}×{advancedSettings.labelHeightMm} mm •{' '}
                       {advancedSettings.dpi} DPI
                     </span>
@@ -2229,7 +2253,7 @@ export const ZebraPrintView: React.FC<ZebraPrintViewProps> = ({
                 </div>
 
                 {advancedPreviewMode === 'zpl' ? (
-                  <pre className="font-mono text-[10px] leading-relaxed bg-canvas border border-border-hairline rounded-md p-3 overflow-auto max-h-[340px] text-ink whitespace-pre">
+                  <pre className="font-mono text-[10px] leading-[1.45] bg-canvas border border-border-hairline rounded-md p-3 overflow-auto max-h-[340px] text-ink whitespace-pre">
                     {zplDisplayText ||
                       'Aucune étiquette à générer (lot vide ou supérieur à 2000 étiquettes).'}
                   </pre>

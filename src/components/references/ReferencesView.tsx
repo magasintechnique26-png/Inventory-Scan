@@ -5,21 +5,23 @@
  * performante (5 000+ lignes). Les imports sont centralisés dans la vue « Base de données ».
  */
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowDownWideNarrow,
   ArrowUp,
   ArrowUpDown,
   ChevronDown,
-  Database,
   Download,
   FileSpreadsheet,
   FileText,
   Filter,
+  ListFilter,
+  Loader2,
   MapPin,
   Minus,
   Plus,
+  Printer,
   RotateCcw,
   Search,
   Trash2,
@@ -41,6 +43,7 @@ import {
   downloadBarcodesXlsx,
   downloadTextFile,
 } from '../../services/exportService';
+import { apiClient, ApiHttpError, ApiUnreachableError } from '../../services/apiClient';
 import { inventoryRepo } from '../../services/inventoryRepository';
 import {
   exportInventorySheetPdf,
@@ -52,26 +55,50 @@ import {
 import {
   BarcodeExportRow,
   ProductBarcode,
+  SessionConfig,
   StockReference,
 } from '../../types/inventory';
 import { roundQty } from '../../utils/codeUtils';
 import {
   buildSearchableFields,
+  normalizeSearchText,
   runHybridSearchScored,
   SearchableFields,
 } from '../../utils/hybridSearch';
+import { loadZebraPrintPreferences } from '../../services/zebraPreferencesService';
 import {
+  buildZebraLabelCopies,
+  buildZplJob,
+  clampZebraAdvancedSettings,
+  DEFAULT_ZEBRA_ADVANCED_SETTINGS,
+  getZebraCodeType,
+  getZebraLabelFormat,
+  resolveZebraLabelFormat,
+  ZebraLabelSourceItem,
+} from '../../services/zebraLabelService';
+import {
+  applyAdvancedFilters,
   applyMultiColumnSort,
   copyTextToClipboard,
+  FilterColumnKind,
+  FilterColumnValue,
+  FilterLogic,
+  FilterRule,
+  isFilterRuleActive,
   isInteractiveRowTarget,
   matchesNumericFilter,
   matchesTextFilter,
+  sanitizeFilterRules,
   SortColumnSpec,
   SortCriterion,
 } from '../../utils/tableUtils';
 import { CopyToast, ToastNotice } from '../common/CopyToast';
 import { InlineLocationEditor } from '../common/InlineLocationEditor';
 import { PaginationBar } from '../common/PaginationBar';
+import {
+  AdvancedFilterColumnOption,
+  AdvancedFilterModal,
+} from '../modals/AdvancedFilterModal';
 import { AdvancedSortModal } from '../modals/AdvancedSortModal';
 import { PdfExportModal, PdfExportMode } from '../modals/PdfExportModal';
 import { ArticleBarcodesPanel } from './ArticleBarcodesPanel';
@@ -98,6 +125,10 @@ export interface ReferencesViewProps {
   onDataChanged: () => void;
   /** Callback de navigation directe : ouvre la Saisie Douchette sur le code article cliqué. */
   onSelectReferenceForScan?: (codeArticle: string) => void;
+  /** Configuration active de la session (emplacement actif transmis à l'impression rapide). */
+  session?: SessionConfig;
+  /** Callback de repli : ouvre la vue Impression Étiquettes Zebra si l'impression échoue. */
+  onOpenZebraPrint?: () => void;
 }
 
 /** Onglet actif dans la vue Références. */
@@ -175,6 +206,10 @@ interface ReferencesViewState {
   showColumnFilters: boolean;
   barcodeColFilters: BarcodeColumnFilters;
   refColFilters: ReferenceColumnFilters;
+  barcodeAdvFilters: FilterRule<BarcodeSortKey>[];
+  barcodeFilterLogic: FilterLogic;
+  refAdvFilters: FilterRule<ReferenceSortKey>[];
+  refFilterLogic: FilterLogic;
   barcodeSort: SortCriterion<BarcodeSortKey>[];
   refSort: SortCriterion<ReferenceSortKey>[];
   currentPage: number;
@@ -187,6 +222,10 @@ const DEFAULT_REFERENCES_VIEW_STATE: ReferencesViewState = {
   showColumnFilters: true,
   barcodeColFilters: EMPTY_BARCODE_FILTERS,
   refColFilters: EMPTY_REFERENCE_FILTERS,
+  barcodeAdvFilters: [],
+  barcodeFilterLogic: 'AND',
+  refAdvFilters: [],
+  refFilterLogic: 'AND',
   barcodeSort: [],
   refSort: [],
   currentPage: 1,
@@ -275,6 +314,64 @@ const REFERENCE_SORT_COLUMN_KEYS: Record<ReferenceSortKey, AppColumnLabelKey> = 
 const BARCODE_SORT_KEYS = Object.keys(BARCODE_SORT_SPECS) as BarcodeSortKey[];
 const REFERENCE_SORT_KEYS = Object.keys(REFERENCE_SORT_SPECS) as ReferenceSortKey[];
 
+const BARCODE_FILTER_KINDS: Record<BarcodeSortKey, FilterColumnKind> = {
+  barcode: 'text',
+  code_article: 'text',
+  designation: 'text',
+  emplacement: 'text',
+  stock_theorique: 'number',
+  quantite_colis: 'number',
+};
+
+const REFERENCE_FILTER_KINDS: Record<ReferenceSortKey, FilterColumnKind> = {
+  emplacement: 'text',
+  code_article: 'text',
+  designation: 'text',
+  stock_theorique: 'number',
+  barcodeCount: 'number',
+  updated_at: 'text',
+};
+
+function getBarcodeFilterValue(
+  row: IndexedBarcodeRow,
+  column: BarcodeSortKey
+): FilterColumnValue {
+  switch (column) {
+    case 'barcode':
+      return row.barcode.barcode;
+    case 'code_article':
+      return row.code_article;
+    case 'designation':
+      return row.designation;
+    case 'emplacement':
+      return row.emplacement;
+    case 'stock_theorique':
+      return row.reference ? row.reference.stock_theorique : null;
+    case 'quantite_colis':
+      return row.barcode.quantite_colis;
+  }
+}
+
+function getReferenceFilterValue(
+  row: IndexedReferenceRow,
+  column: ReferenceSortKey
+): FilterColumnValue {
+  switch (column) {
+    case 'emplacement':
+      return row.reference.emplacement_defaut;
+    case 'code_article':
+      return row.reference.code_article;
+    case 'designation':
+      return row.reference.designation;
+    case 'stock_theorique':
+      return row.reference.stock_theorique;
+    case 'barcodeCount':
+      return row.barcodeCount;
+    case 'updated_at':
+      return row.reference.updated_at;
+  }
+}
+
 function sanitizeSortCriteria<K extends string>(
   criteria: unknown,
   allowedKeys: readonly K[]
@@ -309,6 +406,13 @@ function sanitizeReferencesViewState(state: ReferencesViewState): ReferencesView
         : 50,
     barcodeSort: sanitizeSortCriteria(state.barcodeSort, BARCODE_SORT_KEYS),
     refSort: sanitizeSortCriteria(state.refSort, REFERENCE_SORT_KEYS),
+    barcodeAdvFilters: sanitizeFilterRules(
+      state.barcodeAdvFilters,
+      BARCODE_FILTER_KINDS
+    ),
+    barcodeFilterLogic: state.barcodeFilterLogic === 'OR' ? 'OR' : 'AND',
+    refAdvFilters: sanitizeFilterRules(state.refAdvFilters, REFERENCE_FILTER_KINDS),
+    refFilterLogic: state.refFilterLogic === 'OR' ? 'OR' : 'AND',
   };
 }
 
@@ -328,6 +432,8 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
   isSidebarOpen,
   onDataChanged,
   onSelectReferenceForScan,
+  session,
+  onOpenZebraPrint,
 }) => {
   const activeTab: SubTab = viewMode;
   const customization = useAppCustomization();
@@ -351,6 +457,26 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
       })),
     [customization]
   );
+  const barcodeFilterOptions = useMemo<AdvancedFilterColumnOption<BarcodeSortKey>[]>(
+    () =>
+      BARCODE_SORT_KEYS.map((key) => ({
+        key,
+        label: resolveColumnLabel(customization, BARCODE_SORT_COLUMN_KEYS[key]),
+        kind: BARCODE_FILTER_KINDS[key],
+      })),
+    [customization]
+  );
+  const referenceFilterOptions = useMemo<
+    AdvancedFilterColumnOption<ReferenceSortKey>[]
+  >(
+    () =>
+      REFERENCE_SORT_KEYS.map((key) => ({
+        key,
+        label: resolveColumnLabel(customization, REFERENCE_SORT_COLUMN_KEYS[key]),
+        kind: REFERENCE_FILTER_KINDS[key],
+      })),
+    [customization]
+  );
   const [viewState, setViewState] = useSessionViewState<ReferencesViewState>(
     `references_view:${viewMode}`,
     DEFAULT_REFERENCES_VIEW_STATE,
@@ -362,6 +488,10 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
     showColumnFilters,
     barcodeColFilters,
     refColFilters,
+    barcodeAdvFilters,
+    barcodeFilterLogic,
+    refAdvFilters,
+    refFilterLogic,
     barcodeSort,
     refSort,
     currentPage,
@@ -372,6 +502,13 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
   const setShowColumnFilters = createViewFieldSetter(setViewState, 'showColumnFilters');
   const setBarcodeColFilters = createViewFieldSetter(setViewState, 'barcodeColFilters');
   const setRefColFilters = createViewFieldSetter(setViewState, 'refColFilters');
+  const setBarcodeAdvFilters = createViewFieldSetter(setViewState, 'barcodeAdvFilters');
+  const setBarcodeFilterLogic = createViewFieldSetter(
+    setViewState,
+    'barcodeFilterLogic'
+  );
+  const setRefAdvFilters = createViewFieldSetter(setViewState, 'refAdvFilters');
+  const setRefFilterLogic = createViewFieldSetter(setViewState, 'refFilterLogic');
   const setBarcodeSort = createViewFieldSetter(setViewState, 'barcodeSort');
   const setRefSort = createViewFieldSetter(setViewState, 'refSort');
   const setCurrentPage = createViewFieldSetter(setViewState, 'currentPage');
@@ -410,6 +547,8 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
 
   const [showNewRefForm, setShowNewRefForm] = useState(false);
   const [barcodeEditorRef, setBarcodeEditorRef] = useState<StockReference | null>(null);
+  const [deletingReferenceId, setDeletingReferenceId] = useState<string | null>(null);
+  const [printingReferenceId, setPrintingReferenceId] = useState<string | null>(null);
 
   // État contrôlé du formulaire d'ajout manuel de code-barres
   const manualBarcodeInputRef = useRef<HTMLInputElement>(null);
@@ -431,8 +570,9 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
   const [editingLocationKey, setEditingLocationKey] = useState<string | null>(null);
   const [editingLocationDraft, setEditingLocationDraft] = useState('');
 
-  // Tri avancé multi-colonnes, filtres rapides par colonne, copie double-clic & exports PDF
+  // Tri avancé multi-colonnes, filtre avancé multicritère, filtres rapides par colonne, copie double-clic & exports PDF
   const [isAdvancedSortOpen, setIsAdvancedSortOpen] = useState(false);
+  const [isAdvancedFilterOpen, setIsAdvancedFilterOpen] = useState(false);
   const [pdfModalMode, setPdfModalMode] = useState<PdfExportMode | null>(null);
   const [toastNotice, setToastNotice] = useState<ToastNotice | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -471,6 +611,10 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
     importRevision,
     barcodeColFilters,
     refColFilters,
+    barcodeAdvFilters,
+    barcodeFilterLogic,
+    refAdvFilters,
+    refFilterLogic,
     barcodeSort,
     refSort,
   ]);
@@ -499,6 +643,38 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
     }
     return map;
   }, [barcodes]);
+
+  const linkedBarcodesMaps = useMemo(() => {
+    const byRefId = new Map<string, ProductBarcode[]>();
+    const byCode = new Map<string, ProductBarcode[]>();
+    for (const barcode of barcodes) {
+      const byIdList = byRefId.get(barcode.ref_id);
+      if (byIdList) byIdList.push(barcode);
+      else byRefId.set(barcode.ref_id, [barcode]);
+
+      const codeKey = normalizeSearchText(barcode.code_article);
+      const byCodeList = byCode.get(codeKey);
+      if (byCodeList) byCodeList.push(barcode);
+      else byCode.set(codeKey, [barcode]);
+    }
+    return { byRefId, byCode };
+  }, [barcodes]);
+
+  const getLinkedBarcodes = (reference: StockReference): ProductBarcode[] => {
+    const merged = new Map<string, ProductBarcode>();
+    const linked = [
+      ...(linkedBarcodesMaps.byRefId.get(reference.id) ?? []),
+      ...(linkedBarcodesMaps.byCode.get(normalizeSearchText(reference.code_article)) ?? []),
+    ];
+    for (const barcode of linked) {
+      merged.set(barcode.id, barcode);
+    }
+    return Array.from(merged.values()).sort((a, b) => {
+      const qtyDiff = a.quantite_colis - b.quantite_colis;
+      if (qtyDiff !== 0) return qtyDiff;
+      return a.barcode.localeCompare(b.barcode, 'fr');
+    });
+  };
 
   const indexedBarcodes = useMemo<IndexedBarcodeRow[]>(() => {
     const result: IndexedBarcodeRow[] = new Array(barcodes.length);
@@ -547,7 +723,12 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
     return Object.values(obj).filter((v) => v.trim().length > 0).length;
   }, [activeTab, barcodeColFilters, refColFilters]);
 
-  const barcodeSearchResult = useMemo(() => {
+  const activeAdvancedFilterCount = useMemo(() => {
+    const rules = activeTab === 'barcodes' ? barcodeAdvFilters : refAdvFilters;
+    return rules.filter((rule) => isFilterRuleActive(rule)).length;
+  }, [activeTab, barcodeAdvFilters, refAdvFilters]);
+
+  const barcodeBaseSearchResult = useMemo(() => {
     if (activeTab !== 'barcodes') {
       return { rows: [] as IndexedBarcodeRow[], topIds: new Set<string>() };
     }
@@ -573,22 +754,54 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
       : byLocation;
 
     const scored = runHybridSearchScored(byCols, debouncedSearch);
-    const searched = scored.map((entry) => entry.item);
     return {
-      rows:
-        barcodeSort.length > 0
-          ? applyMultiColumnSort(searched, barcodeSort, BARCODE_SORT_SPECS)
-          : searched,
+      rows: scored.map((entry) => entry.item),
       topIds: new Set(
         scored.filter((entry) => entry.isTopMatch).map((entry) => entry.item.barcode.id)
       ),
     };
-  }, [activeTab, indexedBarcodes, locationFilter, barcodeColFilters, debouncedSearch, barcodeSort]);
+  }, [activeTab, indexedBarcodes, locationFilter, barcodeColFilters, debouncedSearch]);
+
+  const barcodeSearchResult = useMemo(() => {
+    if (activeTab !== 'barcodes') {
+      return { rows: [] as IndexedBarcodeRow[], topIds: new Set<string>() };
+    }
+    const advanced = applyAdvancedFilters(
+      barcodeBaseSearchResult.rows,
+      barcodeAdvFilters,
+      barcodeFilterLogic,
+      getBarcodeFilterValue
+    );
+    return {
+      rows:
+        barcodeSort.length > 0
+          ? applyMultiColumnSort(advanced, barcodeSort, BARCODE_SORT_SPECS)
+          : advanced,
+      topIds: barcodeBaseSearchResult.topIds,
+    };
+  }, [
+    activeTab,
+    barcodeBaseSearchResult,
+    barcodeAdvFilters,
+    barcodeFilterLogic,
+    barcodeSort,
+  ]);
 
   const filteredBarcodes = barcodeSearchResult.rows;
   const topBarcodeMatchIds = barcodeSearchResult.topIds;
 
-  const referenceSearchResult = useMemo(() => {
+  const previewBarcodeAdvancedFilters = useCallback(
+    (draftRules: FilterRule<BarcodeSortKey>[], draftLogic: FilterLogic) =>
+      applyAdvancedFilters(
+        barcodeBaseSearchResult.rows,
+        draftRules,
+        draftLogic,
+        getBarcodeFilterValue
+      ).length,
+    [barcodeBaseSearchResult.rows]
+  );
+
+  const referenceBaseSearchResult = useMemo(() => {
     if (activeTab !== 'references') {
       return { rows: [] as IndexedReferenceRow[], topIds: new Set<string>() };
     }
@@ -612,20 +825,52 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
       : byLocation;
 
     const scored = runHybridSearchScored(byCols, debouncedSearch);
-    const searched = scored.map((entry) => entry.item);
     return {
-      rows:
-        refSort.length > 0
-          ? applyMultiColumnSort(searched, refSort, REFERENCE_SORT_SPECS)
-          : searched,
+      rows: scored.map((entry) => entry.item),
       topIds: new Set(
         scored.filter((entry) => entry.isTopMatch).map((entry) => entry.item.reference.id)
       ),
     };
-  }, [activeTab, indexedReferences, locationFilter, refColFilters, debouncedSearch, refSort]);
+  }, [activeTab, indexedReferences, locationFilter, refColFilters, debouncedSearch]);
+
+  const referenceSearchResult = useMemo(() => {
+    if (activeTab !== 'references') {
+      return { rows: [] as IndexedReferenceRow[], topIds: new Set<string>() };
+    }
+    const advanced = applyAdvancedFilters(
+      referenceBaseSearchResult.rows,
+      refAdvFilters,
+      refFilterLogic,
+      getReferenceFilterValue
+    );
+    return {
+      rows:
+        refSort.length > 0
+          ? applyMultiColumnSort(advanced, refSort, REFERENCE_SORT_SPECS)
+          : advanced,
+      topIds: referenceBaseSearchResult.topIds,
+    };
+  }, [
+    activeTab,
+    referenceBaseSearchResult,
+    refAdvFilters,
+    refFilterLogic,
+    refSort,
+  ]);
 
   const filteredReferences = referenceSearchResult.rows;
   const topReferenceMatchIds = referenceSearchResult.topIds;
+
+  const previewReferenceAdvancedFilters = useCallback(
+    (draftRules: FilterRule<ReferenceSortKey>[], draftLogic: FilterLogic) =>
+      applyAdvancedFilters(
+        referenceBaseSearchResult.rows,
+        draftRules,
+        draftLogic,
+        getReferenceFilterValue
+      ).length,
+    [referenceBaseSearchResult.rows]
+  );
 
   const activeTotalCount =
     activeTab === 'barcodes' ? filteredBarcodes.length : filteredReferences.length;
@@ -655,34 +900,189 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
     }
   }, [references, manualSelectedRefId, refByIdMap]);
 
-  const handleLoadStressDataset = () => {
-    const res = inventoryRepo.loadStressTestData(5400);
-    if (!res.ok) {
-      setDatasetNotice({ type: 'err', text: res.error });
-      return;
+  const handleDeleteReference = async (reference: StockReference) => {
+    if (deletingReferenceId !== null) return;
+    const confirmed = window.confirm(
+      `Supprimer définitivement la référence ${reference.code_article} ?\n\n` +
+        'Cette suppression est irréversible et entraîne la suppression en cascade ' +
+        '(ON DELETE CASCADE) de ses codes-barres dans product_barcodes ainsi que ' +
+        'de ses saisies dans inventory_entries.'
+    );
+    if (!confirmed) return;
+
+    setDeletingReferenceId(reference.id);
+    setDatasetNotice(null);
+
+    const showDeleteError = (title: string, detail: string) => {
+      setDatasetNotice({ type: 'err', text: detail });
+      showToast({ kind: 'warn', title, detail }, 7000);
+    };
+
+    try {
+      let serverUnreachable = false;
+      try {
+        await apiClient.deleteReference(reference.id);
+      } catch (error) {
+        if (error instanceof ApiHttpError) {
+          if (error.status === 404) {
+            showDeleteError(
+              `Suppression impossible (404) — ${reference.code_article}`,
+              `Référence introuvable côté serveur (404) : ${error.message}`
+            );
+            return;
+          }
+          if (error.status === 405) {
+            showDeleteError(
+              `Suppression impossible (405) — ${reference.code_article}`,
+              `Suppression non prise en charge par le serveur (405) : mettez à jour le backend pour activer DELETE /api/references/{reference_id}.`
+            );
+            return;
+          }
+          throw error;
+        }
+        if (error instanceof ApiUnreachableError) {
+          if (typeof error.status === 'number') {
+            showDeleteError(
+              `Suppression impossible (${error.status}) — ${reference.code_article}`,
+              `Erreur serveur (${error.status}) : suppression non effectuée. ${error.message}`
+            );
+            return;
+          }
+          serverUnreachable = true;
+        } else {
+          throw error;
+        }
+      }
+
+      const res = inventoryRepo.deleteReference(reference.id);
+      if (!res.ok) {
+        showDeleteError(
+          `Suppression impossible — ${reference.code_article}`,
+          res.error
+        );
+        return;
+      }
+      setDatasetNotice({
+        type: 'ok',
+        text: serverUnreachable
+          ? `Référence ${reference.code_article} supprimée localement (API injoignable, synchronisation différée).`
+          : `Référence ${reference.code_article} supprimée (codes-barres et saisies associés).`,
+      });
+      onDataChanged();
+    } catch (error) {
+      const detail =
+        error instanceof Error && error.message
+          ? error.message
+          : 'Suppression de la référence impossible.';
+      showDeleteError(
+        `Suppression impossible — ${reference.code_article}`,
+        detail
+      );
+    } finally {
+      setDeletingReferenceId(null);
     }
-    setCurrentPage(1);
-    setSearchInput('');
-    setLocationFilter('ALL');
-    setDatasetNotice({
-      type: 'ok',
-      text: `Jeu de charge chargé : ${res.barcodesCount.toLocaleString('fr-FR')} codes-barres répartis sur ${res.referencesCount.toLocaleString('fr-FR')} références.`,
-    });
-    onDataChanged();
   };
 
-  const handleLoadStandardDemo = () => {
-    const res = inventoryRepo.loadDemoData();
-    if (!res.ok) {
-      setDatasetNotice({ type: 'err', text: res.error });
-      return;
+  const handlePrintReferenceLabel = async (reference: StockReference) => {
+    if (printingReferenceId !== null) return;
+    setPrintingReferenceId(reference.id);
+    try {
+      const preferences = loadZebraPrintPreferences();
+      const advancedSettings = clampZebraAdvancedSettings({
+        ...DEFAULT_ZEBRA_ADVANCED_SETTINGS,
+        labelWidthMm: preferences.labelWidthMm,
+        labelHeightMm: preferences.labelHeightMm,
+        labelHomeX: preferences.offsetX,
+        labelHomeY: preferences.offsetY,
+        darkness: preferences.zplDarkness,
+        speed: preferences.zplSpeed,
+        gapDetection: preferences.gapDetection,
+        showQuantity: preferences.showQuantity,
+      });
+      const baseFormat = getZebraLabelFormat(preferences.labelFormat);
+      const effectiveFormat = resolveZebraLabelFormat(baseFormat, {
+        labelWidthMm: advancedSettings.labelWidthMm,
+        labelHeightMm: advancedSettings.labelHeightMm,
+      });
+      const codeType = getZebraCodeType(preferences.barcodeType);
+      const linkedBarcodes = getLinkedBarcodes(reference);
+      const primaryBarcode =
+        linkedBarcodes.find((item) => item.barcode.trim())?.barcode ?? '';
+      const sourceItem: ZebraLabelSourceItem = {
+        id: reference.id,
+        emplacement: reference.emplacement_defaut || session?.activeEmplacement || '',
+        codeArticle: reference.code_article,
+        designation: reference.designation,
+        barcode: primaryBarcode,
+        copies: 1,
+        stockTheorique: Number.isFinite(reference.stock_theorique)
+          ? reference.stock_theorique
+          : 0,
+      };
+      const labels = buildZebraLabelCopies([sourceItem], effectiveFormat, codeType, {
+        showQuantity: advancedSettings.showQuantity,
+        dpi: advancedSettings.dpi,
+      });
+      const zpl = buildZplJob(labels, advancedSettings);
+      if (!zpl.trim()) {
+        throw new Error('Flux ZPL vide : impossible de composer l’étiquette.');
+      }
+
+      const response = await apiClient.printLabel({
+        reference: reference.code_article,
+        designation: reference.designation,
+        emplacement: reference.emplacement_defaut,
+        stock_theo: sourceItem.stockTheorique,
+        barcodes: linkedBarcodes.map((item) => item.barcode),
+        active_emplacement: session?.activeEmplacement || null,
+        session: {
+          active_emplacement: session?.activeEmplacement ?? '',
+          sound_enabled: session?.soundEnabled ?? false,
+          lock_focus: session?.lockFocus ?? false,
+        },
+        printer: preferences.selectedPrinter,
+        label_format: preferences.labelFormat,
+        barcode_type: preferences.barcodeType,
+        zpl,
+      });
+
+      showToast(
+        {
+          kind: 'info',
+          title: `Étiquette envoyée — ${reference.code_article}`,
+          detail: `${baseFormat.label} · ${
+            response.printer || preferences.selectedPrinter || 'imprimante configurée'
+          }${response.transport ? ` (${response.transport.toUpperCase()})` : ''}.`,
+        },
+        3500
+      );
+    } catch (error) {
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : 'Imprimante injoignable ou non configurée.';
+      showToast(
+        {
+          kind: 'warn',
+          title: `Impression étiquette impossible — ${reference.code_article}`,
+          detail: onOpenZebraPrint
+            ? `${message} Ouvrez « Impression Étiquettes Zebra » pour vérifier l’imprimante.`
+            : message,
+          action: onOpenZebraPrint
+            ? {
+                label: 'Ouvrir Impression Étiquettes Zebra',
+                onClick: () => {
+                  setToastNotice(null);
+                  onOpenZebraPrint();
+                },
+              }
+            : undefined,
+        },
+        8000
+      );
+    } finally {
+      setPrintingReferenceId(null);
     }
-    setCurrentPage(1);
-    setSearchInput('');
-    setLocationFilter('ALL');
-    setEditingLocationKey(null);
-    setDatasetNotice({ type: 'ok', text: 'Jeu d’essai standard restauré.' });
-    onDataChanged();
   };
 
   const getFilteredBarcodeExportRows = (): BarcodeExportRow[] =>
@@ -727,7 +1127,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
     setEditingLocationKey(rowKey);
     setEditingLocationDraft(currentEmplacement);
     window.requestAnimationFrame(() => {
-      inlineLocationInputRef.current?.focus();
+      inlineLocationInputRef.current?.focus({ preventScroll: true });
       inlineLocationInputRef.current?.select();
     });
   };
@@ -783,11 +1183,34 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
   const handleResetActiveFilters = () => {
     if (activeTab === 'barcodes') {
       setBarcodeColFilters(EMPTY_BARCODE_FILTERS);
+      setBarcodeAdvFilters([]);
+      setBarcodeFilterLogic('AND');
     } else {
       setRefColFilters(EMPTY_REFERENCE_FILTERS);
+      setRefAdvFilters([]);
+      setRefFilterLogic('AND');
     }
     setLocationFilter('ALL');
     setSearchInput('');
+    setCurrentPage(1);
+  };
+
+  const handleApplyBarcodeAdvancedFilters = (
+    rules: FilterRule<BarcodeSortKey>[],
+    logic: FilterLogic
+  ) => {
+    setBarcodeAdvFilters(rules);
+    setBarcodeFilterLogic(logic);
+    setCurrentPage(1);
+  };
+
+  const handleApplyReferenceAdvancedFilters = (
+    rules: FilterRule<ReferenceSortKey>[],
+    logic: FilterLogic
+  ) => {
+    setRefAdvFilters(rules);
+    setRefFilterLogic(logic);
+    setCurrentPage(1);
   };
 
   const handleRowDoubleClickCopy = async (
@@ -1009,7 +1432,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                       locationFilter === 'ALL' ? 'bg-primary/10 text-primary' : 'text-ink'
                     }`}
                   >
-                    <span>Tous emplacements ({distinctLocations.length})</span>
+                    <span className="tabular-nums">Tous emplacements ({distinctLocations.length})</span>
                     {locationFilter === 'ALL' && <span className="text-xs font-semibold">Actif</span>}
                   </div>
                   {filteredDistinctLocations.length === 0 ? (
@@ -1108,7 +1531,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
           </div>
         </div>
 
-        {/* Identification de la vue et jeu de charge 5 400 lignes */}
+        {/* Identification de la vue */}
         <div className="pt-3 border-t border-border-hairline/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="inline-flex items-center gap-2 px-3 py-1.5 bg-surface-subtle border border-border-hairline rounded-md w-fit text-xs font-medium text-ink">
             <span>
@@ -1123,27 +1546,6 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                 ? barcodes.length.toLocaleString('fr-FR')
                 : references.length.toLocaleString('fr-FR')})
             </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <button
-              type="button"
-              onClick={handleLoadStressDataset}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium text-ink bg-surface-subtle hover:bg-surface-subtle/80 border border-border-hairline rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Database className="w-3.5 h-3.5 text-primary" />
-              <span>Charger jeu de test (5 400 codes-barres)</span>
-            </button>
-            {barcodes.length > 50 && (
-              <button
-                type="button"
-                onClick={handleLoadStandardDemo}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium text-ink-muted hover:text-ink bg-surface border border-border-hairline hover:bg-surface-subtle rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Jeu standard</span>
-              </button>
-            )}
           </div>
         </div>
 
@@ -1225,6 +1627,25 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
 
                 <button
                   type="button"
+                  onClick={() => setIsAdvancedFilterOpen(true)}
+                  title="Filtrer avec plusieurs conditions combinées (ET / OU)"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
+                    activeAdvancedFilterCount > 0
+                      ? 'border-secondary bg-secondary/10 text-secondary'
+                      : 'border-border-hairline bg-surface-subtle text-ink hover:bg-surface'
+                  }`}
+                >
+                  <ListFilter className="w-3.5 h-3.5" />
+                  <span>Filtre avancé</span>
+                  {activeAdvancedFilterCount > 0 && (
+                    <span className="inline-flex items-center justify-center min-w-4 h-4 px-1 rounded-full bg-secondary text-secondary-fg text-[10px] font-semibold tabular-nums">
+                      {activeAdvancedFilterCount}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setShowColumnFilters((v) => !v)}
                   aria-pressed={showColumnFilters}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
@@ -1234,13 +1655,14 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                   }`}
                 >
                   <Filter className="w-3.5 h-3.5" />
-                  <span>
+                  <span className="tabular-nums">
                     Filtres colonnes
                     {activeColumnFilterCount > 0 ? ` (${activeColumnFilterCount})` : ''}
                   </span>
                 </button>
 
                 {(activeColumnFilterCount > 0 ||
+                  activeAdvancedFilterCount > 0 ||
                   locationFilter !== 'ALL' ||
                   searchInput.trim() !== '') && (
                   <button
@@ -1471,7 +1893,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                         </tr>
                       )}
                     </thead>
-                    <tbody className="divide-y divide-border-hairline/70 text-sm">
+                    <tbody className="divide-y divide-border-hairline/70 text-xs">
                       {visibleBarcodeRows.map((row, index) => {
                         const lineNumber = (safePage - 1) * pageSize + index + 1;
                         const rowLocKey = `bc:${row.barcode.id}`;
@@ -1664,6 +2086,25 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
 
               <button
                 type="button"
+                onClick={() => setIsAdvancedFilterOpen(true)}
+                title="Filtrer avec plusieurs conditions combinées (ET / OU)"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
+                  activeAdvancedFilterCount > 0
+                    ? 'border-secondary bg-secondary/10 text-secondary'
+                    : 'border-border-hairline bg-surface-subtle text-ink hover:bg-surface'
+                }`}
+              >
+                <ListFilter className="w-3.5 h-3.5" />
+                <span>Filtre avancé</span>
+                {activeAdvancedFilterCount > 0 && (
+                  <span className="inline-flex items-center justify-center min-w-4 h-4 px-1 rounded-full bg-secondary text-secondary-fg text-[10px] font-semibold tabular-nums">
+                    {activeAdvancedFilterCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setShowColumnFilters((v) => !v)}
                 aria-pressed={showColumnFilters}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
@@ -1680,6 +2121,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
               </button>
 
               {(activeColumnFilterCount > 0 ||
+                activeAdvancedFilterCount > 0 ||
                 locationFilter !== 'ALL' ||
                 searchInput.trim() !== '') && (
                 <button
@@ -1882,7 +2324,7 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                       </tr>
                     )}
                   </thead>
-                  <tbody className="divide-y divide-border-hairline/70 text-sm">
+                  <tbody className="divide-y divide-border-hairline/70 text-xs">
                     {visibleReferenceRows.map((row, index) => {
                       const lineNumber = (safePage - 1) * pageSize + index + 1;
                       const rowLocKey = `ref:${row.reference.id}`;
@@ -1975,23 +2417,33 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
                                 onClick={() => setBarcodeEditorRef(row.reference)}
                                 title={`Gérer les codes-barres de ${row.reference.code_article}`}
                                 aria-label={`Gérer les codes-barres de ${row.reference.code_article}`}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-secondary hover:bg-secondary/10 rounded transition-colors cursor-pointer whitespace-nowrap"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium tabular-nums text-secondary hover:bg-secondary/10 rounded transition-colors cursor-pointer whitespace-nowrap"
                               >
                                 <Plus className="w-3.5 h-3.5" />
                                 <span>Code-barres ({row.barcodeCount})</span>
                               </button>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  const res = inventoryRepo.deleteReference(row.reference.id);
-                                  if (!res.ok) {
-                                    setDatasetNotice({ type: 'err', text: res.error });
-                                    return;
-                                  }
-                                  onDataChanged();
-                                }}
+                                onClick={() => void handlePrintReferenceLabel(row.reference)}
+                                disabled={printingReferenceId !== null}
+                                title={`Imprimer directement une étiquette ${row.reference.code_article} (configuration Zebra enregistrée)`}
+                                aria-label={`Imprimer étiquette pour ${row.reference.code_article}`}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary/10 rounded transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+                              >
+                                {printingReferenceId === row.reference.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Printer className="w-3.5 h-3.5" />
+                                )}
+                                <span>Imprimer étiquette</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteReference(row.reference)}
+                                disabled={deletingReferenceId === row.reference.id}
+                                title={`Supprimer la référence ${row.reference.code_article} (cascade ON DELETE CASCADE)`}
                                 aria-label={`Supprimer la référence ${row.reference.code_article}`}
-                                className="p-1.5 text-ink-muted hover:text-danger hover:bg-danger-bg rounded transition-colors cursor-pointer"
+                                className="p-1.5 text-ink-muted hover:text-danger hover:bg-danger-bg rounded transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -2018,21 +2470,45 @@ export const ReferencesView: React.FC<ReferencesViewProps> = ({
       )}
 
       {activeTab === 'barcodes' ? (
-        <AdvancedSortModal
-          isOpen={isAdvancedSortOpen}
-          columns={barcodeSortOptions}
-          currentCriteria={barcodeSort}
-          onApply={setBarcodeSort}
-          onClose={() => setIsAdvancedSortOpen(false)}
-        />
+        <>
+          <AdvancedSortModal
+            isOpen={isAdvancedSortOpen}
+            columns={barcodeSortOptions}
+            currentCriteria={barcodeSort}
+            onApply={setBarcodeSort}
+            onClose={() => setIsAdvancedSortOpen(false)}
+          />
+          <AdvancedFilterModal
+            isOpen={isAdvancedFilterOpen}
+            columns={barcodeFilterOptions}
+            rules={barcodeAdvFilters}
+            logic={barcodeFilterLogic}
+            previewCount={previewBarcodeAdvancedFilters}
+            totalCount={barcodeBaseSearchResult.rows.length}
+            onApply={handleApplyBarcodeAdvancedFilters}
+            onClose={() => setIsAdvancedFilterOpen(false)}
+          />
+        </>
       ) : (
-        <AdvancedSortModal
-          isOpen={isAdvancedSortOpen}
-          columns={referenceSortOptions}
-          currentCriteria={refSort}
-          onApply={setRefSort}
-          onClose={() => setIsAdvancedSortOpen(false)}
-        />
+        <>
+          <AdvancedSortModal
+            isOpen={isAdvancedSortOpen}
+            columns={referenceSortOptions}
+            currentCriteria={refSort}
+            onApply={setRefSort}
+            onClose={() => setIsAdvancedSortOpen(false)}
+          />
+          <AdvancedFilterModal
+            isOpen={isAdvancedFilterOpen}
+            columns={referenceFilterOptions}
+            rules={refAdvFilters}
+            logic={refFilterLogic}
+            previewCount={previewReferenceAdvancedFilters}
+            totalCount={referenceBaseSearchResult.rows.length}
+            onApply={handleApplyReferenceAdvancedFilters}
+            onClose={() => setIsAdvancedFilterOpen(false)}
+          />
+        </>
       )}
 
       {pdfModalMode && (

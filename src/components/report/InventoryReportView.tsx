@@ -3,7 +3,7 @@
  * incluant la recherche hybride, les exports CSV et la maintenance de la base locale.
  */
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -12,11 +12,11 @@ import {
   ArrowUp,
   ArrowUpDown,
   CheckCircle2,
-  Database,
   Download,
   FileSpreadsheet,
   FileText,
   Filter,
+  ListFilter,
   Mail,
   MapPin,
   RotateCcw,
@@ -60,16 +60,27 @@ import {
   SearchableFields,
 } from '../../utils/hybridSearch';
 import {
+  applyAdvancedFilters,
   applyMultiColumnSort,
   copyTextToClipboard,
+  FilterColumnKind,
+  FilterColumnValue,
+  FilterLogic,
+  FilterRule,
+  isFilterRuleActive,
   isInteractiveRowTarget,
   matchesNumericFilter,
   matchesTextFilter,
+  sanitizeFilterRules,
   SortColumnSpec,
   SortCriterion,
 } from '../../utils/tableUtils';
 import { CopyToast, ToastNotice } from '../common/CopyToast';
 import { PaginationBar } from '../common/PaginationBar';
+import {
+  AdvancedFilterColumnOption,
+  AdvancedFilterModal,
+} from '../modals/AdvancedFilterModal';
 import { AdvancedSortModal } from '../modals/AdvancedSortModal';
 import { MailRecipientsModal } from '../modals/MailRecipientsModal';
 import {
@@ -222,6 +233,8 @@ interface ReportViewState {
   pageSize: number;
   showColumnFilters: boolean;
   colFilters: ReportColumnFilters;
+  advFilters: FilterRule<ReportSortKey>[];
+  advFilterLogic: FilterLogic;
   sortCriteria: SortCriterion<ReportSortKey>[];
 }
 
@@ -232,6 +245,8 @@ const DEFAULT_REPORT_VIEW_STATE: ReportViewState = {
   pageSize: 50,
   showColumnFilters: true,
   colFilters: EMPTY_REPORT_FILTERS,
+  advFilters: [],
+  advFilterLogic: 'AND',
   sortCriteria: [],
 };
 
@@ -312,6 +327,44 @@ const REPORT_FILTER_VALUES: readonly ReportFilter[] = [
 ];
 const REPORT_SORT_KEYS = Object.keys(REPORT_SORT_SPECS) as ReportSortKey[];
 
+const REPORT_FILTER_KINDS: Record<ReportSortKey, FilterColumnKind> = {
+  emplacement: 'text',
+  code_article: 'text',
+  designation: 'text',
+  barcodes_count: 'number',
+  stock_theorique: 'number',
+  quantite_comptee: 'number',
+  ecart: 'number',
+  last_scan_at: 'text',
+  statut: 'boolean',
+};
+
+function getReportFilterValue(
+  row: ConsolidatedStockRow,
+  column: ReportSortKey
+): FilterColumnValue {
+  switch (column) {
+    case 'emplacement':
+      return getRowLocationDisplay(row);
+    case 'code_article':
+      return row.reference.code_article;
+    case 'designation':
+      return row.reference.designation;
+    case 'barcodes_count':
+      return row.barcodes.length;
+    case 'stock_theorique':
+      return row.reference.stock_theorique;
+    case 'quantite_comptee':
+      return row.quantite_comptee;
+    case 'ecart':
+      return row.ecart;
+    case 'last_scan_at':
+      return row.last_scan_at ?? '';
+    case 'statut':
+      return getReportStatusLabel(getReportRowStatus(row));
+  }
+}
+
 function sanitizeReportSortCriteria(criteria: unknown): SortCriterion<ReportSortKey>[] {
   if (!Array.isArray(criteria)) return [];
   const allowed = new Set<string>(REPORT_SORT_KEYS);
@@ -346,6 +399,8 @@ function sanitizeReportViewState(state: ReportViewState): ReportViewState {
         ? Math.floor(state.pageSize)
         : 50,
     sortCriteria: sanitizeReportSortCriteria(state.sortCriteria),
+    advFilters: sanitizeFilterRules(state.advFilters, REPORT_FILTER_KINDS),
+    advFilterLogic: state.advFilterLogic === 'OR' ? 'OR' : 'AND',
   };
 }
 
@@ -376,6 +431,15 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
       })),
     [customization]
   );
+  const reportFilterOptions = useMemo<AdvancedFilterColumnOption<ReportSortKey>[]>(
+    () =>
+      REPORT_SORT_KEYS.map((key) => ({
+        key,
+        label: resolveColumnLabel(customization, REPORT_SORT_COLUMN_KEYS[key]),
+        kind: REPORT_FILTER_KINDS[key],
+      })),
+    [customization]
+  );
   const [viewState, setViewState] = useSessionViewState<ReportViewState>(
     'report_view',
     DEFAULT_REPORT_VIEW_STATE,
@@ -388,6 +452,8 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
     pageSize,
     showColumnFilters,
     colFilters,
+    advFilters,
+    advFilterLogic,
     sortCriteria,
   } = viewState;
   const setFilter = createViewFieldSetter(setViewState, 'filter');
@@ -396,13 +462,16 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
   const setPageSize = createViewFieldSetter(setViewState, 'pageSize');
   const setShowColumnFilters = createViewFieldSetter(setViewState, 'showColumnFilters');
   const setColFilters = createViewFieldSetter(setViewState, 'colFilters');
+  const setAdvFilters = createViewFieldSetter(setViewState, 'advFilters');
+  const setAdvFilterLogic = createViewFieldSetter(setViewState, 'advFilterLogic');
   const setSortCriteria = createViewFieldSetter(setViewState, 'sortCriteria');
   const debouncedSearch = useDebouncedValue(searchInput, 150);
-  const [confirmAction, setConfirmAction] = useState<'demo' | 'stress' | 'reset' | null>(null);
+  const [confirmAction, setConfirmAction] = useState<'demo' | 'reset' | null>(null);
   const [storageError, setStorageError] = useState<string | null>(null);
 
-  // Tableau enrichi : tri multi-colonnes, filtres rapides par colonne, copie & PDF
+  // Tableau enrichi : tri multi-colonnes, filtre avancé, filtres rapides par colonne, copie & PDF
   const [isAdvancedSortOpen, setIsAdvancedSortOpen] = useState(false);
+  const [isAdvancedFilterOpen, setIsAdvancedFilterOpen] = useState(false);
   const [pdfModalMode, setPdfModalMode] = useState<PdfExportMode | null>(null);
   const [isMailModalOpen, setIsMailModalOpen] = useState(false);
   const [isXlsxExporting, setIsXlsxExporting] = useState(false);
@@ -443,7 +512,7 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
       return;
     }
     setCurrentPage(1);
-  }, [debouncedSearch, filter, pageSize, colFilters, sortCriteria]);
+  }, [debouncedSearch, filter, pageSize, colFilters, advFilters, advFilterLogic, sortCriteria]);
 
   const stats = useMemo(() => {
     const totalRefs = consolidated.length;
@@ -478,7 +547,12 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
     [colFilters]
   );
 
-  const reportSearchResult = useMemo(() => {
+  const activeAdvancedFilterCount = useMemo(
+    () => advFilters.filter((rule) => isFilterRuleActive(rule)).length,
+    [advFilters]
+  );
+
+  const reportBaseSearchResult = useMemo(() => {
     const hasColFilter = activeColumnFilterCount > 0;
     const byStatusAndCols = indexedRows.filter(({ row }) => {
       const status = getReportRowStatus(row);
@@ -507,22 +581,45 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
     });
 
     const scored = runHybridSearchScored(byStatusAndCols, debouncedSearch);
-    const searched = scored.map((entry) => entry.item.row);
     return {
-      rows:
-        sortCriteria.length > 0
-          ? applyMultiColumnSort(searched, sortCriteria, REPORT_SORT_SPECS)
-          : searched,
+      rows: scored.map((entry) => entry.item.row),
       topIds: new Set(
         scored
           .filter((entry) => entry.isTopMatch)
           .map((entry) => entry.item.row.reference.id)
       ),
     };
-  }, [indexedRows, filter, colFilters, activeColumnFilterCount, debouncedSearch, sortCriteria]);
+  }, [indexedRows, filter, colFilters, activeColumnFilterCount, debouncedSearch]);
+
+  const reportSearchResult = useMemo(() => {
+    const advanced = applyAdvancedFilters(
+      reportBaseSearchResult.rows,
+      advFilters,
+      advFilterLogic,
+      getReportFilterValue
+    );
+    return {
+      rows:
+        sortCriteria.length > 0
+          ? applyMultiColumnSort(advanced, sortCriteria, REPORT_SORT_SPECS)
+          : advanced,
+      topIds: reportBaseSearchResult.topIds,
+    };
+  }, [reportBaseSearchResult, advFilters, advFilterLogic, sortCriteria]);
 
   const filteredRows = reportSearchResult.rows;
   const topReportMatchIds = reportSearchResult.topIds;
+
+  const previewReportAdvancedFilters = useCallback(
+    (draftRules: FilterRule<ReportSortKey>[], draftLogic: FilterLogic) =>
+      applyAdvancedFilters(
+        reportBaseSearchResult.rows,
+        draftRules,
+        draftLogic,
+        getReportFilterValue
+      ).length,
+    [reportBaseSearchResult.rows]
+  );
 
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize));
   const safePage = Math.min(Math.max(1, currentPage), totalPages);
@@ -542,8 +639,11 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
 
   const handleResetFilters = () => {
     setColFilters(EMPTY_REPORT_FILTERS);
+    setAdvFilters([]);
+    setAdvFilterLogic('AND');
     setSearchInput('');
     setFilter('all');
+    setCurrentPage(1);
   };
 
   const handleRowDoubleClickCopy = async (
@@ -857,6 +957,25 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
 
             <button
               type="button"
+              onClick={() => setIsAdvancedFilterOpen(true)}
+              title="Filtrer avec plusieurs conditions combinées (ET / OU)"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
+                activeAdvancedFilterCount > 0
+                  ? 'border-secondary bg-secondary/10 text-secondary'
+                  : 'border-border-hairline bg-surface-subtle text-ink hover:bg-surface'
+              }`}
+            >
+              <ListFilter className="w-3.5 h-3.5" />
+              <span>Filtre avancé</span>
+              {activeAdvancedFilterCount > 0 && (
+                <span className="inline-flex items-center justify-center min-w-4 h-4 px-1 rounded-full bg-secondary text-secondary-fg text-[10px] font-semibold tabular-nums">
+                  {activeAdvancedFilterCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowColumnFilters((v) => !v)}
               aria-pressed={showColumnFilters}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
@@ -866,13 +985,16 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
               }`}
             >
               <Filter className="w-3.5 h-3.5" />
-              <span>
+              <span className="tabular-nums">
                 Filtres colonnes
                 {activeColumnFilterCount > 0 ? ` (${activeColumnFilterCount})` : ''}
               </span>
             </button>
 
-            {(activeColumnFilterCount > 0 || filter !== 'all' || searchInput.trim() !== '') && (
+            {(activeColumnFilterCount > 0 ||
+              activeAdvancedFilterCount > 0 ||
+              filter !== 'all' ||
+              searchInput.trim() !== '') && (
               <button
                 type="button"
                 onClick={handleResetFilters}
@@ -1139,7 +1261,7 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
                     </tr>
                   )}
                 </thead>
-                <tbody className="divide-y divide-border-hairline/70 text-sm">
+                <tbody className="divide-y divide-border-hairline/70 text-xs">
                   {visibleRows.map((row, index) => {
                     const lineNumber = (safePage - 1) * pageSize + index + 1;
                     const locationsDisplay = getRowLocationDisplay(row) || '—';
@@ -1297,14 +1419,6 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
               <>
                 <button
                   type="button"
-                  onClick={() => setConfirmAction('stress')}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink bg-surface border border-border-hairline hover:bg-surface-subtle rounded-md transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <Database className="w-3.5 h-3.5 text-primary" />
-                  <span>Jeu de charge (5 400)</span>
-                </button>
-                <button
-                  type="button"
                   onClick={() => setConfirmAction('demo')}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-ink bg-surface border border-border-hairline hover:bg-surface-subtle rounded-md transition-colors cursor-pointer whitespace-nowrap"
                 >
@@ -1325,8 +1439,6 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
                 <span className="font-medium text-ink">
                   {confirmAction === 'demo'
                     ? 'Remplacer par les données d’exemple ?'
-                    : confirmAction === 'stress'
-                    ? 'Générer 5 400 codes-barres de test ?'
                     : 'Supprimer toutes les références et saisies ?'}
                 </span>
                 <button
@@ -1335,8 +1447,6 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
                     const res =
                       confirmAction === 'demo'
                         ? inventoryRepo.loadDemoData()
-                        : confirmAction === 'stress'
-                        ? inventoryRepo.loadStressTestData(5400)
                         : inventoryRepo.resetAllData();
                     setConfirmAction(null);
                     if (!res.ok) {
@@ -1369,6 +1479,21 @@ export const InventoryReportView: React.FC<InventoryReportViewProps> = ({
         currentCriteria={sortCriteria}
         onApply={setSortCriteria}
         onClose={() => setIsAdvancedSortOpen(false)}
+      />
+
+      <AdvancedFilterModal
+        isOpen={isAdvancedFilterOpen}
+        columns={reportFilterOptions}
+        rules={advFilters}
+        logic={advFilterLogic}
+        previewCount={previewReportAdvancedFilters}
+        totalCount={reportBaseSearchResult.rows.length}
+        onApply={(nextRules, nextLogic) => {
+          setAdvFilters(nextRules);
+          setAdvFilterLogic(nextLogic);
+          setCurrentPage(1);
+        }}
+        onClose={() => setIsAdvancedFilterOpen(false)}
       />
 
       {pdfModalMode && (

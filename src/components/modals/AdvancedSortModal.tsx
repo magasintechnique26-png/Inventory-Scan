@@ -106,7 +106,7 @@ export function AdvancedSortModal<K extends string>({
         </div>
 
         <form onSubmit={handleApply} className="p-5 space-y-4">
-          <p className="text-xs text-ink-muted leading-relaxed">
+          <p className="text-xs text-ink-muted leading-[1.45]">
             Définissez jusqu’à 3 niveaux de tri hiérarchiques. Les niveaux vides sont ignorés.
           </p>
 
@@ -116,7 +116,7 @@ export function AdvancedSortModal<K extends string>({
                 key={idx}
                 className="grid grid-cols-[74px_1fr_132px] items-center gap-2.5"
               >
-                <span className="text-xs font-medium text-ink-muted whitespace-nowrap">
+                <span className="text-xs font-medium text-ink-muted whitespace-nowrap tabular-nums">
                   Niveau {idx + 1}
                 </span>
 

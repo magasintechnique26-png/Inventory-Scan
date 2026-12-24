@@ -97,9 +97,9 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   return (
     <aside
       aria-label="Barre latérale"
-      className="w-full lg:w-64 bg-surface border-b lg:border-b-0 lg:border-r border-border-hairline shrink-0 flex flex-col"
+      className="w-full lg:w-64 lg:h-full lg:min-h-0 bg-surface border-b lg:border-b-0 lg:border-r border-border-hairline shrink-0 flex flex-col lg:overflow-hidden"
     >
-      <div className="px-5 py-4 border-b border-border-hairline min-w-0">
+      <div className="px-5 py-4 border-b border-border-hairline min-w-0 shrink-0">
         <div className="flex flex-col items-start gap-1.5 min-w-0">
           {sidebarLogoSrc && (
             <img
@@ -117,7 +117,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
 
       <nav
         aria-label="Navigation principale"
-        className="p-3 flex lg:flex-col gap-1.5 overflow-x-auto"
+        className="p-3 flex lg:flex-col gap-1.5 overflow-x-auto lg:overflow-x-hidden lg:flex-1 lg:min-h-0 lg:overflow-y-auto lg:[scrollbar-gutter:stable]"
       >
         {operationsItems.map(renderNavButton)}
 
@@ -132,7 +132,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
         )}
       </nav>
 
-      <div className="hidden lg:block mt-auto p-4 border-t border-border-hairline text-xs text-ink-muted space-y-1.5">
+      <div className="hidden lg:block mt-auto p-4 border-t border-border-hairline text-xs text-ink-muted space-y-1.5 shrink-0">
         <div className="flex items-center justify-between">
           <span>Références</span>
           <span className="font-mono tabular-nums font-semibold text-ink">

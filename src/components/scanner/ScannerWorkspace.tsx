@@ -96,6 +96,52 @@ interface LastScanFeedback {
   syncedToApi: boolean;
 }
 
+/** Modes de détermination de la quantité lors d'un scan d'article reconnu. */
+type ScanMode = 'normal' | 'stock';
+
+/** Clé de persistance locale du mode de scan (indépendante des tables SQLite). */
+const SCAN_MODE_STORAGE_KEY = 'inventaire-douchette.scanMode';
+
+/**
+ * Valide et normalise une valeur brute de mode de scan.
+ * Toute valeur absente ou inconnue retombe sur le mode `normal`.
+ */
+function parseScanMode(raw: string | null): ScanMode {
+  return raw === 'stock' ? 'stock' : 'normal';
+}
+
+/** Lit le mode de scan persisté localement, avec repli silencieux sur `normal`. */
+function readStoredScanMode(): ScanMode {
+  try {
+    return parseScanMode(window.localStorage.getItem(SCAN_MODE_STORAGE_KEY));
+  } catch {
+    return 'normal';
+  }
+}
+
+/**
+ * Détermine la quantité à utiliser en mode « Quantité stock (fichier) ».
+ * Un stock théorique strictement positif et fini est retenu (arrondi métier) ;
+ * une valeur nulle, négative, non finie ou absente déclenche un repli à 1
+ * accompagné d'un avertissement non bloquant.
+ */
+function resolveStockModeQuantity(reference: StockReference): {
+  qty: number;
+  warning: string | null;
+} {
+  const rawStock = reference.stock_theorique;
+  if (typeof rawStock === 'number' && Number.isFinite(rawStock) && rawStock > 0) {
+    const rounded = roundQty(rawStock);
+    if (rounded > 0) {
+      return { qty: rounded, warning: null };
+    }
+  }
+  return {
+    qty: 1,
+    warning: `Stock théorique indisponible pour ${reference.code_article} : quantité de repli 1 appliquée.`,
+  };
+}
+
 /**
  * Vue opérationnelle de comptage à la douchette avec retour instantané visuel et sonore.
  *
@@ -135,7 +181,9 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
   const [lastFeedback, setLastFeedback] = useState<LastScanFeedback | null>(null);
   const [unknownScan, setUnknownScan] = useState<{ code: string; qty: number } | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
+  const [scanWarning, setScanWarning] = useState<string | null>(null);
   const [storageError, setStorageError] = useState<string | null>(null);
+  const [scanMode, setScanMode] = useState<ScanMode>(() => readStoredScanMode());
 
   const scannerStateRef = useRef({
     lockFocus: session.lockFocus,
@@ -161,7 +209,7 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
 
   const forceFocusScanner = useCallback(() => {
     window.requestAnimationFrame(() => {
-      scanInputRef.current?.focus();
+      scanInputRef.current?.focus({ preventScroll: true });
     });
   }, []);
 
@@ -231,6 +279,7 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
     if (invalidQtyError) {
       playErrorBuzz(session.soundEnabled);
       setScanError(invalidQtyError);
+      setScanWarning(null);
       setStorageError(null);
       setLastFeedback(null);
       setUnknownScan(null);
@@ -259,6 +308,7 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
         setStorageError(null);
         setLastFeedback(null);
         setUnknownScan(null);
+        setScanWarning(null);
         focusScanner();
         return;
       }
@@ -268,7 +318,20 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
     const resolved = inventoryRepo.resolveCode(code);
 
     if (resolved) {
-      const qtyToRecord = explicitQty ?? manualQty ?? resolved.defaultQty;
+      // Priorité inchangée : CODE@QTE > quantité forcée > (mode stock ou défaut colis/article).
+      let qtyToRecord: number;
+      let stockFallbackWarning: string | null = null;
+      if (explicitQty !== null) {
+        qtyToRecord = explicitQty;
+      } else if (manualQty !== null) {
+        qtyToRecord = manualQty;
+      } else if (scanMode === 'stock') {
+        const stockQty = resolveStockModeQuantity(resolved.reference);
+        qtyToRecord = stockQty.qty;
+        stockFallbackWarning = stockQty.warning;
+      } else {
+        qtyToRecord = resolved.defaultQty;
+      }
 
       const recordRes = onRecordScanEntry
         ? await onRecordScanEntry({
@@ -286,6 +349,7 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
         playErrorBuzz(session.soundEnabled);
         setStorageError(recordRes.error);
         setScanError(null);
+        setScanWarning(null);
         setLastFeedback(null);
         setUnknownScan(null);
         onNotifyToast?.({
@@ -301,6 +365,7 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
       const syncedToApi = Boolean('syncedToApi' in recordRes && recordRes.syncedToApi);
       setStorageError(null);
       setScanError(null);
+      setScanWarning(stockFallbackWarning);
       playSuccessBeep(session.soundEnabled);
       const prevTotal = countedByCode.get(resolved.reference.code_article) ?? 0;
 
@@ -340,6 +405,7 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
 
     setStorageError(null);
     setScanError(null);
+    setScanWarning(null);
     setUnknownScan({ code, qty: fallbackQty });
     setScanValue('');
   };
@@ -362,10 +428,17 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
     }
 
     const resolved = inventoryRepo.resolveCode(codeArticle);
-    const autoQty = resolved ? resolved.defaultQty : null;
+    let autoQty = resolved ? resolved.defaultQty : null;
+    let stockFallbackWarning: string | null = null;
+    if (resolved && scanMode === 'stock') {
+      const stockQty = resolveStockModeQuantity(resolved.reference);
+      autoQty = stockQty.qty;
+      stockFallbackWarning = stockQty.warning;
+    }
     setEditingEntry(null);
     setUnknownScan(null);
     setScanError(null);
+    setScanWarning(stockFallbackWarning);
     setStorageError(null);
     setScanValue(codeArticle);
     setOverrideQty(autoQty !== null ? String(autoQty) : '');
@@ -376,6 +449,7 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
     pendingScanTarget,
     onPendingScanConsumed,
     session.lockFocus,
+    scanMode,
     focusScanner,
     forceFocusScanner,
   ]);
@@ -389,7 +463,7 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
     setStorageError(null);
     setUnknownScan(null);
     window.requestAnimationFrame(() => {
-      overrideQtyInputRef.current?.focus();
+      overrideQtyInputRef.current?.focus({ preventScroll: true });
       overrideQtyInputRef.current?.select();
     });
   };
@@ -514,6 +588,7 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
     const syncedToApi = Boolean(res.syncedToApi);
     setStorageError(null);
     setScanError(null);
+    setScanWarning(null);
     setLastFeedback({
       type: 'success',
       entry: res.entry,
@@ -647,7 +722,41 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
     ]
   );
 
+  /**
+   * Synchronise l'édition en cours lorsqu'un mouvement est supprimé depuis le journal :
+   * si la saisie éditée dans la zone de scan a été supprimée, on quitte proprement le mode
+   * édition pour éviter de tenter une mise à jour sur une ligne inexistante.
+   */
+  const handleEntryDeleted = useCallback(
+    (deletedEntry: InventoryEntry) => {
+      if (editingEntry?.id !== deletedEntry.id) return;
+      setEditingEntry(null);
+      setScanValue('');
+      setOverrideQty('');
+      setEditLocation('');
+      setScanError(null);
+      focusScanner();
+    },
+    [editingEntry, focusScanner]
+  );
+
   const notifySessionChanged = onSessionChanged ?? onDataChanged;
+
+  const handleScanModeChange = (nextValue: string) => {
+    const nextMode = parseScanMode(nextValue);
+    setScanMode(nextMode);
+    setScanWarning(null);
+    try {
+      window.localStorage.setItem(SCAN_MODE_STORAGE_KEY, nextMode);
+    } catch {
+      onNotifyToast?.({
+        kind: 'warn',
+        title: 'Mode de scan non mémorisé',
+        detail: 'Le stockage local est indisponible : le mode reste actif pour cette session.',
+      });
+    }
+    focusScanner();
+  };
 
   const handleToggleSound = () => {
     const nextSoundEnabled = !session.soundEnabled;
@@ -701,7 +810,7 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
         activeTag !== 'SELECT' &&
         activeTag !== 'TEXTAREA'
       ) {
-        scanInputRef.current?.focus();
+        scanInputRef.current?.focus({ preventScroll: true });
       }
     }, 120);
   };
@@ -731,7 +840,20 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-4 text-xs text-ink-muted shrink-0">
+          <div className="flex flex-wrap items-center gap-3 text-xs text-ink-muted shrink-0">
+            <label className="flex items-center gap-1.5">
+              <span className="font-medium whitespace-nowrap">Mode de scan</span>
+              <select
+                value={scanMode}
+                onChange={(e) => handleScanModeChange(e.target.value)}
+                aria-label="Mode de scan"
+                className="px-2.5 py-1.5 rounded-md border border-border-hairline bg-surface text-xs font-medium text-ink focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 cursor-pointer"
+              >
+                <option value="normal">Normal</option>
+                <option value="stock">Quantité stock (fichier)</option>
+              </select>
+            </label>
+
             <button
               type="button"
               onClick={handleToggleLockFocus}
@@ -915,6 +1037,35 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
           </div>
         )}
 
+        {/* Avertissement non bloquant : repli de quantité en mode stock */}
+        {scanWarning && (
+          <div
+            role="status"
+            className="mt-5 p-4 bg-warning-bg border border-warning/40 rounded-md flex items-start justify-between gap-3"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-5 h-5 text-warning-ink shrink-0 mt-0.5" />
+              <div>
+                <div className="text-sm font-semibold text-warning-ink">
+                  Quantité théorique indisponible
+                </div>
+                <p className="text-xs text-warning-ink/80 mt-0.5">{scanWarning}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setScanWarning(null);
+                focusScanner();
+              }}
+              aria-label="Fermer l'avertissement"
+              className="p-1 text-warning-ink hover:text-ink cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {/* Alerte visible en cas d'erreur d'écriture / quota localStorage */}
         {storageError && (
           <div
@@ -986,7 +1137,7 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
                     lastFeedback.quantiteColis > 1 && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="text-secondary font-medium">
+                        <span className="text-secondary font-medium tabular-nums">
                           Conditionnement x{lastFeedback.quantiteColis}
                         </span>
                       </>
@@ -1003,7 +1154,8 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
               <div className="text-right">
                 <div className="text-[11px] font-sans text-ink-muted">Compté / Théo.</div>
                 <div className="font-semibold text-ink">
-                  {lastFeedback.totalCompte} / {lastFeedback.stockTheorique}
+                  {countedByCode.get(lastFeedback.entry.code_article) ?? 0} /{' '}
+                  {lastFeedback.stockTheorique}
                 </div>
               </div>
             </div>
@@ -1024,6 +1176,7 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
               setUnknownScan(null);
               setOverrideQty('');
               setScanError(null);
+              setScanWarning(null);
               focusScanner();
             }}
           />
@@ -1047,6 +1200,7 @@ export const ScannerWorkspace: React.FC<ScannerWorkspaceProps> = ({
         onClearAllScans={onClearAllScans}
         selectedEntryId={editingEntry?.id ?? null}
         onSelectEntry={handleSelectEntryForEdit}
+        onEntryDeleted={handleEntryDeleted}
         onAdjustGroup={handleGroupAdjust}
       />
     </div>

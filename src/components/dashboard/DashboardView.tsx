@@ -316,7 +316,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <span
                   className={
                     backendStatus.mode === 'api'
-                      ? 'font-medium text-success'
+                      ? 'font-medium text-success tabular-nums'
                       : 'font-medium text-warning'
                   }
                 >
@@ -578,7 +578,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               Aucune zone définie dans le référentiel.
             </div>
           ) : (
-            <div className="space-y-3 max-h-52 overflow-y-auto pr-1">
+            <div className="space-y-3 max-h-52 overflow-y-auto pr-1 [scrollbar-gutter:stable]">
               {analytics.zoneProgress.map((item) => (
                 <div key={item.zone} className="space-y-1">
                   <div className="flex items-center justify-between gap-2 text-xs">
@@ -797,9 +797,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           className="text-ink-muted truncate"
                           title={`${entry.designation} (${entry.barcode_scanned})`}
                         >
-                          {entry.barcode_scanned !== entry.code_article
-                            ? `${entry.barcode_scanned} · ${entry.designation}`
-                            : entry.designation}
+                          {entry.barcode_scanned !== entry.code_article ? (
+                            <>
+                              <span className="font-mono">{entry.barcode_scanned}</span> ·{' '}
+                              {entry.designation}
+                            </>
+                          ) : (
+                            entry.designation
+                          )}
                         </div>
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-ink whitespace-nowrap">

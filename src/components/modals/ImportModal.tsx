@@ -476,7 +476,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             <div className="px-4 py-3 bg-surface-subtle border border-border-hairline rounded-md flex items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-2 text-ink">
                 <FileSpreadsheet className="w-4 h-4 text-secondary shrink-0" />
-                <span>
+                <span className="tabular-nums">
                   Classeur Excel chargé : <span className="font-mono font-semibold">{fileName}</span>{' '}
                   ({rowCount} ligne{rowCount > 1 ? 's' : ''} analysée{rowCount > 1 ? 's' : ''})
                 </span>
@@ -504,7 +504,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             >
               <AlertTriangle className="w-5 h-5 text-danger shrink-0 mt-0.5" />
               <div className="text-sm text-danger-ink space-y-1">
-                <div className="font-semibold">
+                <div className="font-semibold tabular-nums">
                   Stock théorique négatif interdit ({stockParseErrors.length} ligne
                   {stockParseErrors.length > 1 ? 's' : ''})
                 </div>
@@ -531,7 +531,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
               >
                 <AlertTriangle className="w-5 h-5 text-danger shrink-0 mt-0.5" />
                 <div className="text-sm text-danger-ink space-y-1.5 flex-1">
-                  <div className="font-semibold">
+                  <div className="font-semibold tabular-nums">
                     Étape A : Doublons internes détectés dans le fichier ({internalDuplicates.length})
                   </div>
                   <p className="text-xs text-danger-sub">
@@ -554,7 +554,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
               <div className="px-4 py-2.5 bg-success-bg border border-success/30 rounded-md flex items-center gap-2.5 text-xs text-success-ink">
                 <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
                 <span>
-                  <strong className="font-semibold">Étape A :</strong> Aucun doublon interne (code article ou code-barre) détecté sur {rowCount} ligne{rowCount > 1 ? 's' : ''}.
+                  <strong className="font-semibold">Étape A :</strong> Aucun doublon interne (code article ou code-barre) détecté sur <span className="font-mono tabular-nums">{rowCount}</span> ligne{rowCount > 1 ? 's' : ''}.
                 </span>
               </div>
             )
@@ -589,7 +589,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                 {stockPreview.modifiedRows.length > 0 && (
                   <div className="border border-border-hairline rounded-md overflow-hidden">
                     <div className="px-4 py-2.5 bg-surface-subtle border-b border-border-hairline flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="font-semibold text-ink">
+                      <span className="font-semibold text-ink tabular-nums">
                         Modifications détectées à valider ({selectedOverwriteCodes.size}/
                         {stockPreview.modifiedRows.length} sélectionnée
                         {selectedOverwriteCodes.size > 1 ? 's' : ''})
@@ -669,7 +669,9 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                                   ))}
                                   {item.barcodeConflict && (
                                     <div className="text-danger font-medium">
-                                      Conflit code-barre : {item.barcodeConflict} (non réattribué)
+                                      Conflit code-barre :{' '}
+                                      <span className="font-mono">{item.barcodeConflict}</span> (non
+                                      réattribué)
                                     </div>
                                   )}
                                 </td>
@@ -839,7 +841,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   Étape C : Tous les identifiants existants de <span className="font-mono">stock_references</span> ont été conservés — 100 % des liens avec <span className="font-mono">product_barcodes</span> et <span className="font-mono">inventory_entries</span> sont intacts.
                 </div>
                 {stockConflicts.length > 0 && (
-                  <div className="text-xs text-warning-ink">
+                  <div className="text-xs text-warning-ink tabular-nums">
                     Codes-barres en conflit ignorés ({stockConflicts.length}) :{' '}
                     <span className="font-mono">{stockConflicts.slice(0, 5).join(', ')}</span>
                   </div>
@@ -857,7 +859,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   {barcodeSummary.added} ajouté(s) · {barcodeSummary.duplicatesIgnored} doublon(s) exact(s) ignoré(s)
                 </div>
                 {barcodeSummary.unknownReferences.length > 0 && (
-                  <div className="text-xs text-warning-ink">
+                  <div className="text-xs text-warning-ink tabular-nums">
                     Références introuvables ({barcodeSummary.unknownReferences.length}) :{' '}
                     <span className="font-mono">
                       {barcodeSummary.unknownReferences.slice(0, 8).join(', ')}
@@ -865,7 +867,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   </div>
                 )}
                 {barcodeSummary.conflicts.length > 0 && (
-                  <div className="text-xs text-danger">
+                  <div className="text-xs text-danger tabular-nums">
                     Conflits (code-barre déjà utilisé ailleurs) :{' '}
                     <span className="font-mono">{barcodeSummary.conflicts.slice(0, 5).join(', ')}</span>
                   </div>

@@ -223,7 +223,7 @@ export const ImportStepPreview: React.FC<ImportStepPreviewProps> = ({
               }`}
             />
             <div className="space-y-0.5">
-              <div className="font-semibold">
+              <div className="font-semibold tabular-nums">
                 {counts.errors} ligne{counts.errors > 1 ? 's' : ''} en erreur ou rejetée
                 {counts.errors > 1 ? 's' : ''} (doublon, unicité ou intégrité ref_id)
               </div>
@@ -235,7 +235,7 @@ export const ImportStepPreview: React.FC<ImportStepPreviewProps> = ({
             </div>
           </div>
 
-          <label className="inline-flex items-center gap-2 px-3 py-2 rounded border border-border-hairline bg-surface text-ink text-xs font-semibold cursor-pointer shrink-0 select-none">
+          <label className="inline-flex items-center gap-2 px-3 py-2 rounded border border-border-hairline bg-surface text-ink text-xs font-semibold tabular-nums cursor-pointer shrink-0 select-none">
             <input
               type="checkbox"
               checked={excludeInvalidRows}
@@ -338,7 +338,7 @@ export const ImportStepPreview: React.FC<ImportStepPreviewProps> = ({
           </div>
         ) : (
           <>
-            <div className="overflow-x-auto max-h-[430px] overflow-y-auto">
+            <div className="overflow-x-auto max-h-[430px] overflow-y-auto [scrollbar-gutter:stable]">
               <table className="w-full text-left text-xs border-collapse">
                 <thead className="sticky top-0 z-10 bg-surface-subtle border-b border-border-hairline text-ink-muted">
                   <tr>

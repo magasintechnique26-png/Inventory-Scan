@@ -159,7 +159,7 @@ export const ManualBarcodeForm: React.FC<ManualBarcodeFormProps> = ({
     });
     onBarcodeAdded();
     window.requestAnimationFrame(() => {
-      barcodeInputRef.current?.focus();
+      barcodeInputRef.current?.focus({ preventScroll: true });
     });
   };
 
@@ -230,7 +230,7 @@ export const ManualBarcodeForm: React.FC<ManualBarcodeFormProps> = ({
                     onSelectedRefIdChange(reference.id);
                     onRefQueryChange(reference.code_article);
                     onShowSuggestionsChange(false);
-                    barcodeInputRef.current?.focus();
+                    barcodeInputRef.current?.focus({ preventScroll: true });
                   }}
                   className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 text-xs cursor-pointer transition-colors ${
                     isTopMatch

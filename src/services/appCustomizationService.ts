@@ -8,6 +8,12 @@
 
 import { useSyncExternalStore } from 'react';
 import type { AppView } from '../types/inventory';
+import {
+  applyTypographyVariables,
+  DEFAULT_TYPOGRAPHY_SETTINGS,
+  normalizeTypographySettings,
+  type TypographySettings,
+} from './themeService';
 
 export const APP_CUSTOMIZATION_STORAGE_KEY = 'inv_app_customization_v1';
 export const DEFAULT_APP_NAME = 'Inventaire Douchette';
@@ -45,6 +51,11 @@ export type AppColumnLabelKey =
   | 'entries.variance'
   | 'entries.actions'
   | 'history.time'
+  | 'history.dateTime'
+  | 'history.session'
+  | 'history.codeArticle'
+  | 'history.designation'
+  | 'history.modeSource'
   | 'history.barcode'
   | 'history.emplacement'
   | 'history.quantity'
@@ -60,7 +71,7 @@ export type AppColumnLabelKey =
   | 'report.lastScan'
   | 'report.statut';
 
-export interface AppCustomizationConfig {
+export interface AppCustomizationConfig extends TypographySettings {
   /** Nom affiché de l'application (barre latérale, en-tête, titre de fenêtre). */
   appName: string;
   /** Logo principal / marque encodé en data URL locale, ou `null`. */
@@ -73,7 +84,7 @@ export interface AppCustomizationConfig {
   columnLabels: Record<AppColumnLabelKey, string>;
 }
 
-export interface AppCustomizationPatch {
+export interface AppCustomizationPatch extends Partial<TypographySettings> {
   appName?: string;
   mainLogo?: string | null;
   compactLogo?: string | null;
@@ -99,6 +110,7 @@ export interface ColumnLabelGroup {
 export const APP_MENU_KEYS: readonly AppMenuLabelKey[] = [
   'dashboard',
   'scanner',
+  'history',
   'references',
   'barcodes',
   'report',
@@ -110,6 +122,7 @@ export const APP_MENU_KEYS: readonly AppMenuLabelKey[] = [
 export const DEFAULT_MENU_LABELS: Record<AppMenuLabelKey, string> = {
   dashboard: 'Tableau de bord',
   scanner: 'Saisie Douchette',
+  history: 'Historique de scan',
   references: 'Références articles',
   barcodes: 'Liste des codes-barres',
   report: 'Écarts & Export',
@@ -168,6 +181,11 @@ export const COLUMN_LABEL_GROUPS: readonly ColumnLabelGroup[] = [
     title: 'Historique brut des scans',
     items: [
       { key: 'history.time', defaultLabel: 'Heure' },
+      { key: 'history.dateTime', defaultLabel: 'Date / Heure' },
+      { key: 'history.session', defaultLabel: 'Session' },
+      { key: 'history.codeArticle', defaultLabel: 'Code Article' },
+      { key: 'history.designation', defaultLabel: 'Désignation' },
+      { key: 'history.modeSource', defaultLabel: 'Mode / Source' },
       { key: 'history.barcode', defaultLabel: 'Code scanné' },
       { key: 'history.emplacement', defaultLabel: 'Emplacement' },
       { key: 'history.quantity', defaultLabel: 'Quantité' },
@@ -215,6 +233,7 @@ export const DEFAULT_APP_CUSTOMIZATION: AppCustomizationConfig = {
   compactLogo: null,
   menuLabels: { ...DEFAULT_MENU_LABELS },
   columnLabels: { ...DEFAULT_COLUMN_LABELS },
+  ...DEFAULT_TYPOGRAPHY_SETTINGS,
 };
 
 function cloneConfig(config: AppCustomizationConfig): AppCustomizationConfig {
@@ -272,12 +291,15 @@ function sanitizeConfig(value: unknown): AppCustomizationConfig {
     );
   }
 
+  const typography = normalizeTypographySettings(record);
+
   return {
     appName: normalizeText(record.appName, DEFAULT_APP_NAME, MAX_APP_NAME_LENGTH),
     mainLogo: normalizeLogoDataUrl(record.mainLogo),
     compactLogo: normalizeLogoDataUrl(record.compactLogo),
     menuLabels,
     columnLabels,
+    ...typography,
   };
 }
 
@@ -306,15 +328,20 @@ function attachStorageListener(): void {
 
 function readConfigFromStorage(): AppCustomizationConfig {
   if (typeof window === 'undefined') {
+    applyTypographyVariables(DEFAULT_APP_CUSTOMIZATION);
     return cloneConfig(DEFAULT_APP_CUSTOMIZATION);
   }
   try {
     const raw = window.localStorage.getItem(APP_CUSTOMIZATION_STORAGE_KEY);
     if (!raw) {
+      applyTypographyVariables(DEFAULT_APP_CUSTOMIZATION);
       return cloneConfig(DEFAULT_APP_CUSTOMIZATION);
     }
-    return sanitizeConfig(JSON.parse(raw) as unknown);
+    const sanitized = sanitizeConfig(JSON.parse(raw) as unknown);
+    applyTypographyVariables(sanitized);
+    return sanitized;
   } catch {
+    applyTypographyVariables(DEFAULT_APP_CUSTOMIZATION);
     return cloneConfig(DEFAULT_APP_CUSTOMIZATION);
   }
 }
@@ -334,6 +361,7 @@ function saveAppCustomization(
   next: AppCustomizationConfig
 ): AppCustomizationSaveResult {
   const sanitized = sanitizeConfig(next);
+  applyTypographyVariables(sanitized);
   let ok = true;
   let error: string | undefined;
 
@@ -377,6 +405,22 @@ export function updateAppCustomization(
     columnLabels: patch.columnLabels
       ? { ...current.columnLabels, ...patch.columnLabels }
       : { ...current.columnLabels },
+    labelsFontFamily:
+      patch.labelsFontFamily !== undefined
+        ? patch.labelsFontFamily
+        : current.labelsFontFamily,
+    labelsFontSizePx:
+      patch.labelsFontSizePx !== undefined
+        ? patch.labelsFontSizePx
+        : current.labelsFontSizePx,
+    headingFontFamily:
+      patch.headingFontFamily !== undefined
+        ? patch.headingFontFamily
+        : current.headingFontFamily,
+    headingFontSizePx:
+      patch.headingFontSizePx !== undefined
+        ? patch.headingFontSizePx
+        : current.headingFontSizePx,
   };
   return saveAppCustomization(next);
 }

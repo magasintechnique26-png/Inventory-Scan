@@ -214,6 +214,7 @@ export interface ConsolidatedStockRow {
 export type AppView =
   | 'dashboard'
   | 'scanner'
+  | 'history'
   | 'references'
   | 'barcodes'
   | 'report'

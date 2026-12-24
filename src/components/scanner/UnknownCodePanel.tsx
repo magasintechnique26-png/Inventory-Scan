@@ -537,7 +537,7 @@ export const UnknownCodePanel: React.FC<UnknownCodePanelProps> = ({
           {willCreateDistinctBarcode && (
             <div className="md:col-span-3">
               <label className="block text-xs font-medium text-ink mb-1">
-                Qté / colis (code-barre {unknownScan.code})
+                Qté / colis (code-barre <span className="font-mono">{unknownScan.code}</span>)
               </label>
               <input
                 type="number"

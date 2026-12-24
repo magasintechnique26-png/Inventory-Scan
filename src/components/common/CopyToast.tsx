@@ -11,6 +11,11 @@ export interface ToastNotice {
   kind: 'copy' | 'info' | 'warn';
   title: string;
   detail?: string;
+  /** Action optionnelle affichée dans la notification (ex. ouvrir un écran de repli). */
+  action?: {
+    label: string;
+    onClick: () => void;
+  };
 }
 
 export interface CopyToastProps {
@@ -50,6 +55,18 @@ export const CopyToast: React.FC<CopyToastProps> = ({ notice, onDismiss }) => {
         </div>
         {notice.kind !== 'copy' && notice.detail && (
           <p className="mt-0.5 text-ink-muted leading-snug">{notice.detail}</p>
+        )}
+        {notice.action && (
+          <button
+            type="button"
+            onClick={() => {
+              notice.action?.onClick();
+              onDismiss();
+            }}
+            className="mt-1.5 inline-flex items-center px-2 py-1 text-[11px] font-semibold rounded border border-border-hairline bg-surface/70 hover:bg-surface transition-colors cursor-pointer"
+          >
+            {notice.action.label}
+          </button>
         )}
       </div>
       <button

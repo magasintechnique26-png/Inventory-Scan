@@ -408,31 +408,38 @@ export function useInventoryData(): UseInventoryDataResult {
 
       const localRefs = inventoryRepo.getReferences();
       const localBarcodes = inventoryRepo.getBarcodes();
+      const remoteCatalogEmpty =
+        catalog.references.length === 0 && catalog.barcodes.length === 0;
 
-      // Fusion non destructive : seules les références absentes de SQLite ou plus récentes
-      // localement sont poussées. Un catalogue local vide ne supprime jamais le distant.
-      const remoteRefByCode = new Map(
-        catalog.references.map((ref) => [normalizeCode(ref.code_article), ref])
-      );
-      const refsToPush = localRefs.filter((ref) => {
-        const remote = remoteRefByCode.get(ref.code_article);
-        if (!remote) return true;
-        return Boolean(ref.updated_at && ref.updated_at > remote.updated_at);
-      });
-      const pushedCodes = new Set(refsToPush.map((ref) => ref.code_article));
-      const remoteBarcodes = new Set(catalog.barcodes.map((barcode) => barcode.barcode));
-      const barcodesToPush = localBarcodes.filter(
-        (barcode) =>
-          !remoteBarcodes.has(barcode.barcode) || pushedCodes.has(barcode.code_article)
-      );
-
-      if (refsToPush.length > 0 || barcodesToPush.length > 0) {
-        await apiClient.syncCatalog({
-          references: refsToPush,
-          barcodes: barcodesToPush,
-          replace: false,
+      // Une base SQLite vide ne doit jamais être repeuplée automatiquement par un cache
+      // local obsolète (ancien jeu de test). Seul un import local explicitement en attente
+      // est autorisé à pousser son catalogue vers une base vide.
+      if (!remoteCatalogEmpty || pendingEntryOpsRef.current.importPending) {
+        // Fusion non destructive : seules les références absentes de SQLite ou plus récentes
+        // localement sont poussées. Un catalogue local vide ne supprime jamais le distant.
+        const remoteRefByCode = new Map(
+          catalog.references.map((ref) => [normalizeCode(ref.code_article), ref])
+        );
+        const refsToPush = localRefs.filter((ref) => {
+          const remote = remoteRefByCode.get(ref.code_article);
+          if (!remote) return true;
+          return Boolean(ref.updated_at && ref.updated_at > remote.updated_at);
         });
-        catalog = await apiClient.getCatalog();
+        const pushedCodes = new Set(refsToPush.map((ref) => ref.code_article));
+        const remoteBarcodes = new Set(catalog.barcodes.map((barcode) => barcode.barcode));
+        const barcodesToPush = localBarcodes.filter(
+          (barcode) =>
+            !remoteBarcodes.has(barcode.barcode) || pushedCodes.has(barcode.code_article)
+        );
+
+        if (refsToPush.length > 0 || barcodesToPush.length > 0) {
+          await apiClient.syncCatalog({
+            references: refsToPush,
+            barcodes: barcodesToPush,
+            replace: false,
+          });
+          catalog = await apiClient.getCatalog();
+        }
       }
 
       inventoryRepo.syncCatalogFromApi(catalog.references, catalog.barcodes);

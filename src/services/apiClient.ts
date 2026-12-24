@@ -25,9 +25,12 @@ const MAX_SCAN_PAGE_LIMIT = 1000;
  * Erreur levée lorsque le serveur FastAPI est injoignable (réseau, timeout, 5xx ou mode `file://`).
  */
 export class ApiUnreachableError extends Error {
-  constructor(message = 'API FastAPI injoignable.') {
+  readonly status?: number;
+
+  constructor(message = 'API FastAPI injoignable.', status?: number) {
     super(message);
     this.name = 'ApiUnreachableError';
+    this.status = status;
   }
 }
 
@@ -82,6 +85,40 @@ export interface ApiDatabaseImportResponse {
 export interface ApiPrintersResponse {
   printers: string[];
   default_printer: string | null;
+}
+
+/** Charge utile de `POST /api/labels/print` pour une impression directe RAW/ZPL. */
+export interface ApiLabelPrintRequest {
+  reference: string;
+  designation: string;
+  emplacement: string;
+  stock_theo: number;
+  barcodes: string[];
+  active_emplacement: string | null;
+  session?: {
+    active_emplacement: string;
+    sound_enabled: boolean;
+    lock_focus: boolean;
+  } | null;
+  printer: string;
+  label_format: string;
+  barcode_type: string;
+  transport?: 'auto' | 'spooler' | 'raw' | 'tcp' | 'usb';
+  tcp_host?: string | null;
+  tcp_port?: number | null;
+  usb_device?: string | null;
+  timeout?: number | null;
+  zpl: string;
+}
+
+/** Réponse de `POST /api/labels/print` après envoi direct à l'imprimante. */
+export interface ApiLabelPrintResponse {
+  ok: boolean;
+  transport: string;
+  printer: string;
+  bytes_sent: number;
+  reference?: string;
+  message?: string;
 }
 
 function getApiBaseUrl(): string {
@@ -140,7 +177,19 @@ async function requestJson<T>(
     });
 
     if (response.status >= 500) {
-      throw new ApiUnreachableError(`Erreur serveur FastAPI (${response.status}).`);
+      let detail = `Erreur serveur FastAPI (${response.status}).`;
+      const errorContentType = response.headers.get('content-type') ?? '';
+      if (errorContentType.includes('application/json')) {
+        try {
+          const body = (await response.json()) as { detail?: unknown };
+          if (typeof body.detail === 'string' && body.detail.trim()) {
+            detail = body.detail;
+          }
+        } catch {
+          // Ignore le corps non JSON et conserve le message générique.
+        }
+      }
+      throw new ApiUnreachableError(detail, response.status);
     }
 
     const contentType = response.headers.get('content-type') ?? '';
@@ -217,6 +266,26 @@ export const apiClient = {
     };
   },
 
+  /**
+   * Imprime directement une étiquette ZPL sans boîte de dialogue navigateur
+   * (`POST /api/labels/print` — RAW/TCP/USB ou spooler Windows/Zebra).
+   */
+  async printLabel(payload: ApiLabelPrintRequest): Promise<ApiLabelPrintResponse> {
+    const raw = await requestJson<ApiLabelPrintResponse>(
+      '/api/labels/print',
+      { method: 'POST', body: JSON.stringify(payload) },
+      20000
+    );
+    return {
+      ok: raw?.ok !== false,
+      transport: typeof raw?.transport === 'string' ? raw.transport : '',
+      printer: typeof raw?.printer === 'string' ? raw.printer : '',
+      bytes_sent: Number.isFinite(Number(raw?.bytes_sent)) ? Number(raw.bytes_sent) : 0,
+      reference: typeof raw?.reference === 'string' ? raw.reference : undefined,
+      message: typeof raw?.message === 'string' ? raw.message : undefined,
+    };
+  },
+
   /** Lit les statistiques agrégées SQLite (`GET /api/summary`). */
   async getSummary(): Promise<ApiSummaryResponse> {
     return requestJson<ApiSummaryResponse>('/api/summary', { method: 'GET' });
@@ -248,6 +317,17 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify(payload),
     }, 10000);
+  },
+
+  /**
+   * Supprime une référence article et ses codes-barres/saisies associés en cascade
+   * (`DELETE /api/references/{id}`).
+   */
+  async deleteReference(referenceId: string): Promise<{ ok: boolean; deleted_id: string }> {
+    return requestJson<{ ok: boolean; deleted_id: string }>(
+      `/api/references/${encodeURIComponent(referenceId)}`,
+      { method: 'DELETE' }
+    );
   },
 
   /** Liste une page de saisies depuis SQLite (`GET /api/scans`). */

@@ -13,6 +13,7 @@ import {
   Copy,
   Database,
   HardDrive,
+  History,
   LayoutDashboard,
   List,
   PanelLeftClose,
@@ -25,6 +26,7 @@ import {
 import { CopyToast, ToastNotice } from './components/common/CopyToast';
 import { DashboardView } from './components/dashboard/DashboardView';
 import { DatabaseView } from './components/database/DatabaseView';
+import { ScanHistoryView } from './components/history/ScanHistoryView';
 import { AppSidebar, NavItem } from './components/layout/AppSidebar';
 import { ImportModal, ImportModalMode } from './components/modals/ImportModal';
 import { ZebraPrintView } from './components/printing/ZebraPrintView';
@@ -75,6 +77,7 @@ function isAppView(value: string | null): value is AppView {
   return (
     value === 'dashboard' ||
     value === 'scanner' ||
+    value === 'history' ||
     value === 'references' ||
     value === 'barcodes' ||
     value === 'report' ||
@@ -327,6 +330,12 @@ export default function App() {
       section: 'operations',
     },
     {
+      id: 'history',
+      label: resolveMenuLabel(customization, 'history'),
+      icon: History,
+      section: 'operations',
+    },
+    {
       id: 'references',
       label: resolveMenuLabel(customization, 'references'),
       icon: Boxes,
@@ -371,7 +380,7 @@ export default function App() {
     : 'Afficher la barre latérale (Ctrl+B)';
 
   return (
-    <div className="min-h-screen w-full bg-canvas text-ink flex flex-col lg:flex-row overflow-x-hidden">
+    <div className="h-screen w-full bg-canvas text-ink flex flex-col lg:flex-row overflow-hidden">
       {isSidebarOpen && (
         <AppSidebar
           activeView={activeView}
@@ -387,8 +396,8 @@ export default function App() {
       )}
 
       {/* Zone de travail principale pleine largeur */}
-      <div className="flex-1 flex flex-col min-w-0 w-full">
-        <header className="bg-surface border-b border-border-hairline px-4 sm:px-6 py-3 flex items-center justify-between gap-4 sm:gap-8">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 w-full">
+        <header className="bg-surface border-b border-border-hairline px-4 sm:px-6 py-3 flex items-center justify-between gap-4 sm:gap-8 shrink-0">
           <div className="flex items-center gap-3 text-sm min-w-0">
             <button
               type="button"
@@ -560,7 +569,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 w-full p-4 sm:p-5 lg:p-6">
+        <main className="flex-1 min-h-0 w-full p-4 sm:p-5 lg:p-6 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable]">
           {activeView === 'dashboard' && (
             <DashboardView
               references={references}
@@ -596,6 +605,18 @@ export default function App() {
             />
           )}
 
+          {activeView === 'history' && (
+            <ScanHistoryView
+              entries={entries}
+              sessionLabel={SESSION_LABEL}
+              isSidebarOpen={isSidebarOpen}
+              onDeleteScanEntry={deleteScanEntry}
+              onDataChanged={refreshData}
+              onNotifyToast={showToast}
+              onOpenReport={() => setActiveView('report')}
+            />
+          )}
+
           {activeView === 'references' && (
             <ReferencesView
               viewMode="references"
@@ -606,6 +627,8 @@ export default function App() {
               isSidebarOpen={isSidebarOpen}
               onDataChanged={refreshData}
               onSelectReferenceForScan={handleSelectReferenceForScan}
+              session={session}
+              onOpenZebraPrint={() => setActiveView('zebra-print')}
             />
           )}
 
